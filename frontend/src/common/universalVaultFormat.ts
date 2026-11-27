@@ -25,7 +25,20 @@ export type MetadataPayload = {
   latestSeed: string;
   kdf: 'HKDF-SHA512';
   kdfSalt: string;
+  recipientDetails: Record<string, RecipientDetails>;
   'org.cryptomator.automaticAccessGrant': VaultMetadataJWEAutomaticAccessGrantDto;
+};
+
+/**
+ * What the author of a `vault.uvf` file committed to for one of its recipients. Unlike the per-recipient header, this is part of the encrypted payload and therefore authentic.
+ * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#recipient-details
+ */
+export type RecipientDetails = {
+  /** the recipient's key management algorithm */
+  alg: string;
+  /** the recipient's public key, present if and only if `alg` wraps the CEK with a public key */
+  jwk?: JsonWebKey;
+  [vendorSpecific: string]: unknown;
 };
 
 type VaultMetadataJWEAutomaticAccessGrantDto = {
@@ -221,17 +234,27 @@ export class RecoveryKey {
   }
 
   /**
-   * Encodes the public key
-   * @returns public key in JWK format
+   * Exports the public key
+   * @returns public key as a JWK consisting of nothing but the key type, curve and coordinates
    */
-  public async serializePublicKey(): Promise<string> {
+  public async publicJwk(): Promise<JsonWebKey> {
     const jwk = await crypto.subtle.exportKey('jwk', this.publicKey);
-    return JSON.stringify({
-      kid: RECOVERY_KEY_KID,
+    return {
       kty: jwk.kty,
       crv: jwk.crv,
       x: jwk.x,
       y: jwk.y
+    };
+  }
+
+  /**
+   * Encodes the public key
+   * @returns public key in JWK format
+   */
+  public async serializePublicKey(): Promise<string> {
+    return JSON.stringify({
+      kid: RECOVERY_KEY_KID,
+      ...await this.publicJwk()
     });
   }
 
@@ -248,7 +271,7 @@ export class DecodeUvfRecoveryKeyError extends Error {
 // #endregion
 
 /**
- * Thrown when a `vault.uvf` file uses a file format, name format or KDF that is not supported by this implementation.
+ * Thrown when a `vault.uvf` file uses a file format, name format or KDF that is not supported by this implementation, or when it was written for a pre-release draft of the specification.
  */
 export class UnsupportedVaultFormatError extends Error {
 
@@ -270,7 +293,9 @@ export class VaultMetadata {
     readonly seeds: Map<number, Uint8Array<ArrayBuffer>>,
     readonly initialSeedId: number,
     readonly latestSeedId: number,
-    readonly kdfSalt: Uint8Array<ArrayBuffer>) {
+    readonly kdfSalt: Uint8Array<ArrayBuffer>,
+    /** the recipients the file was encrypted for when it was read; empty for a new vault, replaced when {@link encrypt encrypting} */
+    readonly recipientDetails: Record<string, RecipientDetails>) {
     if (!seeds.has(initialSeedId)) {
       throw new Error('Initial seed is missing');
     }
@@ -292,7 +317,7 @@ export class VaultMetadata {
     const initialSeedNo = await computeSeedId(initialSeedValue, kdfSalt);
     const seeds: Map<number, Uint8Array<ArrayBuffer>> = new Map<number, Uint8Array<ArrayBuffer>>();
     seeds.set(initialSeedNo, initialSeedValue);
-    return new VaultMetadata(automaticAccessGrant, seeds, initialSeedNo, initialSeedNo, kdfSalt);
+    return new VaultMetadata(automaticAccessGrant, seeds, initialSeedNo, initialSeedNo, kdfSalt, {});
   }
 
   public get initialSeed(): Uint8Array<ArrayBuffer> {
@@ -332,7 +357,7 @@ export class VaultMetadata {
     return VaultMetadata.decrypt(uvfMetadataFile, Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.privateKey));
   }
 
-  // decrypts the `vault.uvf` JWE for the given recipient, enforcing the critical `uvf.spec.version` header
+  // decrypts the `vault.uvf` JWE for the given recipient, enforcing the critical `uvf.spec.version` header and validating the (unauthenticated) recipient headers against the payload
   private static async decrypt(uvfMetadataFile: string, recipient: Recipient): Promise<VaultMetadata> {
     const json: JsonJWE = JSON.parse(uvfMetadataFile);
     const jwe = JWE.parseJson(json);
@@ -341,14 +366,16 @@ export class VaultMetadata {
       throw new Error(`Unsupported UVF spec version: ${JSON.stringify(specVersion)}`);
     }
     const payload: MetadataPayload = await jwe.decrypt(recipient, ['uvf.spec.version']);
-    return VaultMetadata.createFromJson(payload);
+    const metadata = await VaultMetadata.createFromJson(payload);
+    validateRecipients(jwe.recipientHeaders, metadata.recipientDetails);
+    return metadata;
   }
 
   /**
    * Parses the decrypted payload of a `vault.uvf` file.
    * @param payload the decrypted JWE payload
    * @returns vault metadata
-   * @throws UnsupportedVaultFormatError if `fileFormat`, `nameFormat` or `kdf` are not supported by this implementation
+   * @throws UnsupportedVaultFormatError if `fileFormat`, `nameFormat` or `kdf` are not supported by this implementation or the payload lacks `recipientDetails`
    * @throws Error if the payload is malformed or a seed ID is not derived from its seed
    */
   public static async createFromJson(payload: MetadataPayload): Promise<VaultMetadata> {
@@ -385,7 +412,8 @@ export class VaultMetadata {
       seeds,
       initialSeedId,
       latestSeedId,
-      kdfSalt
+      kdfSalt,
+      parseRecipientDetails(payload.recipientDetails)
     );
   }
 
@@ -408,7 +436,13 @@ export class VaultMetadata {
       'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf`, // single source of truth for this vault
       jku: 'jwks.json', // URL relative to org.cryptomator.hub.canonical
     };
-    const json = await JWE.build(this.payload(), protectedHeader).withRecipients(Recipient.a256kw(MEMBER_KEY_KID, memberKey.key), Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.publicKey)).toJson();
+    // commit to the recipients this file is encrypted for, so that readers can tell tampered recipient headers:
+    const recipientDetails: Record<string, RecipientDetails> = {
+      [MEMBER_KEY_KID]: { alg: EXPECTED_ALGS[MEMBER_KEY_KID] },
+      [RECOVERY_KEY_KID]: { alg: EXPECTED_ALGS[RECOVERY_KEY_KID], jwk: await recoveryKey.publicJwk() }
+    };
+    const payload: MetadataPayload = { ...this.payload(), recipientDetails: recipientDetails };
+    const json = await JWE.build(payload, protectedHeader).withRecipients(Recipient.a256kw(MEMBER_KEY_KID, memberKey.key), Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.publicKey)).toJson();
     return JSON.stringify(json);
   }
 
@@ -426,10 +460,96 @@ export class VaultMetadata {
       latestSeed: stringifySeedId(this.latestSeedId),
       kdf: 'HKDF-SHA512',
       kdfSalt: base64urlnopad.encode(this.kdfSalt),
+      recipientDetails: this.recipientDetails,
       'org.cryptomator.automaticAccessGrant': this.automaticAccessGrant
     };
   }
 
+}
+
+// the one key management algorithm of each recipient a Hub-managed vault has
+const EXPECTED_ALGS: Readonly<Record<string, string>> = {
+  [MEMBER_KEY_KID]: 'A256KW',
+  [RECOVERY_KEY_KID]: 'ECDH-ES+A256KW'
+};
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// checks the structure of the payload's `recipientDetails`; whether its content is acceptable is up to validateRecipients()
+function parseRecipientDetails(json: unknown): Record<string, RecipientDetails> {
+  if (json === undefined) {
+    throw new UnsupportedVaultFormatError('Vault metadata lacks recipientDetails. Vaults created with a pre-release draft of the UVF specification are not supported.');
+  }
+  if (!isJsonObject(json)) {
+    throw new Error('Malformed recipientDetails');
+  }
+  for (const [kid, details] of Object.entries(json)) {
+    if (!isJsonObject(details) || typeof details.alg !== 'string' || (details.jwk !== undefined && !isJsonObject(details.jwk))) {
+      throw new Error(`Malformed recipientDetails: ${kid}`);
+    }
+  }
+  return json as Record<string, RecipientDetails>;
+}
+
+/**
+ * Validates the (unauthenticated) per-recipient headers of a `vault.uvf` file against the `recipientDetails` of its decrypted payload, and checks that the vault has exactly
+ * the two recipients of a Hub-managed vault: the member key and the recovery key.
+ * @param headers the per-recipient headers of the JWE
+ * @param recipientDetails the `recipientDetails` of the decrypted payload
+ * @throws Error if headers and details disagree or the recipients are not the expected two
+ * @see https://github.com/encryption-alliance/unified-vault-format/blob/develop/implementation-notes.md#validation-on-unlock
+ */
+export function validateRecipients(headers: JWEHeader[], recipientDetails: Record<string, RecipientDetails>): void {
+  const kids = validateRecipientHeaders(headers, recipientDetails);
+  for (const [kid, details] of Object.entries(recipientDetails)) {
+    validateRecipientDetails(kid, details);
+  }
+  if (kids.size !== Object.keys(EXPECTED_ALGS).length) {
+    throw new Error(`Expected a member key and a recovery key recipient, got: ${[...kids].join(', ')}`);
+  }
+}
+
+// spec rule: every recipient header has a unique kid with a recipientDetails entry of the same alg, and there is no entry without a recipient
+function validateRecipientHeaders(headers: JWEHeader[], recipientDetails: Record<string, RecipientDetails>): Set<string> {
+  const kids = new Set<string>();
+  for (const header of headers) {
+    const kid = header.kid;
+    if (typeof kid !== 'string' || kids.has(kid)) {
+      throw new Error(`Recipient without kid or duplicate kid: ${kid}`);
+    }
+    kids.add(kid);
+    if (!Object.hasOwn(recipientDetails, kid)) {
+      throw new Error(`Recipient ${kid} has no recipientDetails entry`);
+    }
+    if (recipientDetails[kid].alg !== header.alg) {
+      throw new Error(`Recipient ${kid}: alg differs from recipientDetails`);
+    }
+  }
+  const committedKids = Object.keys(recipientDetails);
+  if (committedKids.length !== kids.size) { // every header has an entry, so equal sizes mean equal sets
+    throw new Error(`recipients and recipientDetails disagree: ${[...kids].join(', ')} vs. ${committedKids.join(', ')}`);
+  }
+  return kids;
+}
+
+// spec rule: a jwk is committed exactly for public key algorithms; Hub's model: only the known kids, each with its one algorithm
+function validateRecipientDetails(kid: string, details: RecipientDetails): void {
+  const isPublicKeyAlg = /^(ECDH-|RSA)/.test(details.alg); // key agreement and key encryption, as opposed to symmetric key wrapping, direct and password-based encryption
+  if (isPublicKeyAlg !== (details.jwk !== undefined)) {
+    throw new Error(`Recipient ${kid}: jwk must be present exactly for public key algorithms`);
+  }
+  const jwkAlg = (details.jwk as { alg?: unknown } | undefined)?.alg;
+  if (jwkAlg !== undefined && jwkAlg !== details.alg) {
+    throw new Error(`Recipient ${kid}: jwk alg differs from recipientDetails alg`);
+  }
+  if (!Object.hasOwn(EXPECTED_ALGS, kid)) {
+    throw new Error(`Unsupported recipient ${kid}`);
+  }
+  if (EXPECTED_ALGS[kid] !== details.alg) {
+    throw new Error(`Recipient ${kid}: unsupported alg ${details.alg}`);
+  }
 }
 // #endregion
 // #region UVF

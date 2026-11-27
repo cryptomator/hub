@@ -2,8 +2,8 @@ import { base64, base64urlnopad } from '@scure/base';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { VaultDto } from '../../src/common/backend';
 import { UnwrapKeyError, UserKeys } from '../../src/common/crypto';
-import { JsonJWE } from '../../src/common/jwe';
-import { MemberKey, MetadataPayload, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata } from '../../src/common/universalVaultFormat';
+import { JWEHeader, JsonJWE } from '../../src/common/jwe';
+import { MemberKey, MetadataPayload, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, validateRecipients } from '../../src/common/universalVaultFormat';
 import { UTF8 } from '../../src/common/util';
 
 // example payload from the UVF specification (vault-metadata/README.md); seed IDs are the first four bytes of kdf(seed, 32, "seedDigest")
@@ -19,6 +19,15 @@ const SPEC_PAYLOAD = {
   latestSeed: 'q8ZMqw',
   kdf: 'HKDF-SHA512',
   kdfSalt: 'NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8',
+  recipientDetails: {
+    'com.example.vaultpassword': {
+      alg: 'PBES2-HS512+A256KW'
+    },
+    'com.example.userkey.42': {
+      alg: 'ECDH-ES+A256KW',
+      jwk: { kty: 'OKP', crv: 'X25519', x: '...' }
+    }
+  },
   'org.example.customfield': 42
 } as unknown as MetadataPayload;
 const SPEC_INITIAL_SEED_ID = 0x0D4DE47D; // DU3kfQ
@@ -167,6 +176,52 @@ describe('UVF', () => {
         await expect(VaultMetadata.createFromJson(withField('initialSeed', 'AAAAAA'))).rejects.toThrow('Initial seed is missing');
         await expect(VaultMetadata.createFromJson(withField('latestSeed', 'AAAAAA'))).rejects.toThrow('Latest seed is missing');
       });
+
+      it('rejects a payload without recipientDetails as a pre-release draft', async () => {
+        const legacy = VaultMetadata.createFromJson(withField('recipientDetails', undefined));
+
+        await Promise.all([
+          expect(legacy).rejects.toBeInstanceOf(UnsupportedVaultFormatError),
+          expect(legacy).rejects.toThrow(/pre-release draft/)
+        ]);
+      });
+
+      it('rejects malformed recipientDetails', async () => {
+        await expect(VaultMetadata.createFromJson(withField('recipientDetails', []))).rejects.toThrow('Malformed recipientDetails');
+        await expect(VaultMetadata.createFromJson(withField('recipientDetails', { 'com.example.key': { jwk: {} } }))).rejects.toThrow('Malformed recipientDetails: com.example.key');
+        await expect(VaultMetadata.createFromJson(withField('recipientDetails', { 'com.example.key': { alg: 'ECDH-ES+A256KW', jwk: 'x' } }))).rejects.toThrow('Malformed recipientDetails: com.example.key');
+      });
+    });
+
+    describe('validateRecipients()', () => {
+      const memberHeader: JWEHeader = { kid: 'org.cryptomator.hub.memberkey', alg: 'A256KW' };
+      const recoveryHeader: JWEHeader = { kid: 'org.cryptomator.recoverykey', alg: 'ECDH-ES+A256KW', epk: alicePublic };
+      const memberDetails: RecipientDetails = { alg: 'A256KW' };
+      const recoveryDetails: RecipientDetails = { alg: 'ECDH-ES+A256KW', jwk: alicePublic };
+      const details = (member: RecipientDetails = memberDetails, recovery: RecipientDetails = recoveryDetails) => ({ 'org.cryptomator.hub.memberkey': member, 'org.cryptomator.recoverykey': recovery });
+
+      it('accepts headers matching the committed recipient details', () => {
+        expect(() => validateRecipients([memberHeader, recoveryHeader], details())).to.not.throw();
+      });
+
+      it.each<[string, JWEHeader[], Record<string, RecipientDetails>, RegExp]>([
+        ['recipient without kid', [memberHeader, { alg: 'ECDH-ES+A256KW' }], details(), /without kid or duplicate kid/],
+        ['duplicate kid', [memberHeader, { ...recoveryHeader, kid: 'org.cryptomator.hub.memberkey' }], details(), /without kid or duplicate kid/],
+        ['recipient without committed details', [memberHeader, { ...recoveryHeader, kid: 'com.example.other' }], details(), /com\.example\.other has no recipientDetails entry/],
+        ['kid inherited from Object.prototype', [memberHeader, { ...recoveryHeader, kid: 'toString' }], details(), /toString has no recipientDetails entry/],
+        ['alg downgrade in the header', [memberHeader, { ...recoveryHeader, alg: 'ECDH-ES' }], details(), /alg differs from recipientDetails/],
+        ['added recipient', [memberHeader, recoveryHeader, { kid: 'com.example.extra', alg: 'A256KW' }], details(), /com\.example\.extra has no recipientDetails entry/],
+        ['committed details without recipient', [memberHeader, recoveryHeader], { ...details(), 'com.example.other': { alg: 'A256KW' } }, /recipients and recipientDetails disagree/],
+        ['removed recipient', [memberHeader], details(), /recipients and recipientDetails disagree/],
+        ['jwk for a symmetric recipient', [memberHeader, recoveryHeader], details({ alg: 'A256KW', jwk: alicePublic }), /jwk must be present exactly for public key algorithms/],
+        ['no jwk for a public key recipient', [memberHeader, recoveryHeader], details(memberDetails, { alg: 'ECDH-ES+A256KW' }), /jwk must be present exactly for public key algorithms/],
+        ['jwk committed to another alg', [memberHeader, recoveryHeader], details(memberDetails, { alg: 'ECDH-ES+A256KW', jwk: { ...alicePublic, alg: 'ECDH-ES' } }), /jwk alg differs from recipientDetails alg/],
+        ['unsupported alg of a known recipient', [{ ...memberHeader, alg: 'PBES2-HS512+A256KW' }, recoveryHeader], details({ alg: 'PBES2-HS512+A256KW' }), /org\.cryptomator\.hub\.memberkey: unsupported alg/],
+        ['unknown recipient', [{ kid: 'com.example.other', alg: 'A256KW' }, recoveryHeader], { 'com.example.other': memberDetails, 'org.cryptomator.recoverykey': recoveryDetails }, /Unsupported recipient com\.example\.other/],
+        ['member key as the only recipient', [memberHeader], { 'org.cryptomator.hub.memberkey': memberDetails }, /Expected a member key and a recovery key recipient/]
+      ])('rejects %s', (_, headers, recipientDetails, expectedError) => {
+        expect(() => validateRecipients(headers, recipientDetails)).to.throw(expectedError);
+      });
     });
 
     describe('instance methods', () => {
@@ -196,6 +251,11 @@ describe('UVF', () => {
         expect(decrypted.initialSeedId).to.eq(original.initialSeedId);
         expect(decrypted.latestSeedId).to.eq(original.latestSeedId);
         expect(decrypted.automaticAccessGrant).to.deep.eq(original.automaticAccessGrant);
+        expect(decrypted.recipientDetails).to.deep.eq({
+          'org.cryptomator.hub.memberkey': { alg: 'A256KW' },
+          'org.cryptomator.recoverykey': { alg: 'ECDH-ES+A256KW', jwk: await recoveryKey.publicJwk() }
+        });
+        expect(Object.keys(decrypted.recipientDetails['org.cryptomator.recoverykey'].jwk!)).to.have.members(['kty', 'crv', 'x', 'y']); // in particular no private key material
         expect(decrypted.payload().fileFormat).to.eq('AES-256-GCM-32k');
         expect(decrypted.payload().nameFormat).to.eq('AES-SIV-512-B64URL');
         expect(decrypted.payload().kdf).to.eq('HKDF-SHA512');
@@ -325,6 +385,26 @@ describe('UVF', () => {
       const otherRecoveryKey = await (await RecoveryKey.create()).createRecoveryKey();
 
       await expect(UniversalVaultFormat.recover(vaultUvfFileContents, otherRecoveryKey)).rejects.toBeInstanceOf(UnwrapKeyError);
+    });
+
+    describe('tampered recipient headers', () => {
+      // modifies the (unprotected, thus unauthenticated) recipients of the vault.uvf file
+      const tampered = (modification: (recipients: JsonJWE['recipients']) => void) => {
+        const jwe = JSON.parse(vaultUvfFileContents) as JsonJWE;
+        modification(jwe.recipients);
+        return JSON.stringify(jwe);
+      };
+
+      it.each<[string, (recipients: JsonJWE['recipients']) => void, RegExp]>([
+        ['a renamed recipient', r => r[1].header.kid = 'com.example.other', /com\.example\.other has no recipientDetails entry/],
+        ['an alg downgrade of another recipient', r => r[1].header.alg = 'ECDH-ES', /alg differs from recipientDetails/],
+        ['an added recipient', r => r.push({ ...r[0], header: { ...r[0].header, kid: 'com.example.extra' } }), /com\.example\.extra has no recipientDetails entry/],
+        ['a removed recipient', r => r.pop(), /recipients and recipientDetails disagree/]
+      ])('decrypting with the member key rejects %s', async (_, modification, expectedError) => {
+        const uvfFile = tampered(modification);
+
+        await expect(VaultMetadata.decryptWithMemberKey(uvfFile, uvf.memberKey)).rejects.toThrow(expectedError);
+      });
     });
 
     describe('instance methods', () => {
