@@ -1,7 +1,7 @@
 import { base32, base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
 import { VaultDto } from './backend';
-import { AccessTokenPayload, AccessTokenProducing, JsonWebKeySet, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
+import { AccessTokenPayload, AccessTokenProducing, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from './jwe';
 import { CRC32, UTF8, wordEncoder } from './util';
 
@@ -234,6 +234,25 @@ export class RecoveryKey {
   }
 
   /**
+   * Verifies that the private key belongs to the public key, by agreeing on a secret with an ephemeral key pair from both sides.
+   * @throws Error if the private key is not available or the keys do not belong together
+   */
+  public async verifyKeyPair(): Promise<void> {
+    if (!this.privateKey) {
+      throw new Error('Private key not available');
+    }
+    // not comparing exported coordinates: an imported private key may carry a public key that does not belong to it
+    const ephemeral = await crypto.subtle.generateKey(RecoveryKey.KEY_DESIGNATION, false, ['deriveBits']);
+    const [viaPrivateKey, viaPublicKey] = await Promise.all([
+      crypto.subtle.deriveBits({ name: 'ECDH', public: ephemeral.publicKey }, this.privateKey, 384),
+      crypto.subtle.deriveBits({ name: 'ECDH', public: this.publicKey }, ephemeral.privateKey, 384)
+    ]);
+    if (base64.encode(new Uint8Array(viaPrivateKey)) !== base64.encode(new Uint8Array(viaPublicKey))) {
+      throw new Error('Recovery key pair mismatch: private key does not belong to public key');
+    }
+  }
+
+  /**
    * Exports the public key
    * @returns public key as a JWK consisting of nothing but the key type, curve and coordinates
    */
@@ -433,8 +452,7 @@ export class VaultMetadata {
       cty: 'json',
       crit: [SPEC_VERSION_HEADER],
       [SPEC_VERSION_HEADER]: SPEC_VERSION,
-      'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf`, // single source of truth for this vault
-      jku: 'jwks.json', // URL relative to org.cryptomator.hub.canonical
+      'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf` // single source of truth for this vault
     };
     // commit to the recipients this file is encrypted for, so that readers can tell tampered recipient headers:
     const recipientDetails: Record<string, RecipientDetails> = {
@@ -590,7 +608,14 @@ function validateRecipientDetails(kid: string, details: RecipientDetails): void 
  */
 export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplateProducing, RecoveryKeyProducing {
 
-  private constructor(readonly metadata: VaultMetadata, readonly memberKey: MemberKey, readonly recoveryKey: RecoveryKey) { }
+  // the `vault.uvf` file this vault was read from or encrypted to, together with the payload it contains, which tells whether the file is still up to date (see createMetadataFile())
+  private metadataFile?: { contents: string, payload: string };
+
+  private constructor(readonly metadata: VaultMetadata, readonly memberKey: MemberKey, readonly recoveryKey: RecoveryKey, validatedMetadataFile?: string) {
+    if (validatedMetadataFile) {
+      this.metadataFile = { contents: validatedMetadataFile, payload: JSON.stringify(metadata.payload()) };
+    }
+  }
 
   public static async create(automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto): Promise<UniversalVaultFormat> {
     const metadata = await VaultMetadata.create(automaticAccessGrant);
@@ -611,23 +636,32 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
    * @param accessToken The vault member's access token
    * @param userKeyPair THe vault member's key pair
    * @returns The decrypted vault
+   * @throws Error if the vault metadata is invalid or the recovery key shared with a vault owner is not the vault's recovery key
    */
   public static async decrypt(vault: VaultDto, accessToken: string, userKeyPair: UserKeys): Promise<UniversalVaultFormat> {
-    if (!vault.uvfMetadataFile || !vault.uvfKeySet) {
+    if (!vault.uvfMetadataFile) {
       throw new Error('Not a UVF vault.');
     }
-    const jwks = JSON.parse(vault.uvfKeySet) as JsonWebKeySet;
-    const recoveryPublicKey = await this.getRecoveryPublicKeyFromJwks(jwks);
     const payload = await userKeyPair.decryptAccessToken(accessToken) as UvfAccessTokenPayload;
     const memberKey = await MemberKey.load(payload.key);
     const metadata = await VaultMetadata.decryptWithMemberKey(vault.uvfMetadataFile, memberKey);
-    let recoveryKey: RecoveryKey;
-    if (payload.recoveryKey) {
-      recoveryKey = await RecoveryKey.import(recoveryPublicKey, base64.decode(payload.recoveryKey) as Uint8Array<ArrayBuffer>);
-    } else {
-      recoveryKey = await RecoveryKey.import(recoveryPublicKey);
+    const recoveryPrivateKey = payload.recoveryKey ? base64.decode(payload.recoveryKey) as Uint8Array<ArrayBuffer> : undefined;
+    const recoveryKey = await UniversalVaultFormat.committedRecoveryKey(metadata, recoveryPrivateKey);
+    return new UniversalVaultFormat(metadata, memberKey, recoveryKey, vault.uvfMetadataFile);
+  }
+
+  // The vault's recovery key as committed in the (authenticated) payload of the vault metadata, never as claimed by the server. If given, the private key must belong to it.
+  private static async committedRecoveryKey(metadata: VaultMetadata, privateKey?: CryptoKey | Uint8Array<ArrayBuffer>): Promise<RecoveryKey> {
+    const jwk = metadata.recipientDetails[RECOVERY_KEY_KID]?.jwk;
+    if (!jwk) {
+      throw new Error('Vault metadata lacks the public recovery key');
     }
-    return new UniversalVaultFormat(metadata, memberKey, recoveryKey);
+    const publicKey = await crypto.subtle.importKey('jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, RecoveryKey.KEY_DESIGNATION, true, []);
+    const recoveryKey = await RecoveryKey.import(publicKey, privateKey);
+    if (privateKey) {
+      await recoveryKey.verifyKeyPair();
+    }
+    return recoveryKey;
   }
 
   /** @inheritdoc */
@@ -644,27 +678,26 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   public static async recover(uvfMetadataFile: string, recoveryKey: string): Promise<UniversalVaultFormat> {
     const recoveryKeyPair = await RecoveryKey.recover(recoveryKey);
     const metadata = await VaultMetadata.decryptWithRecoveryKey(uvfMetadataFile, recoveryKeyPair);
+    const committedRecoveryKey = await UniversalVaultFormat.committedRecoveryKey(metadata, recoveryKeyPair.privateKey);
     const memberKey = await MemberKey.create();
-    return new UniversalVaultFormat(metadata, memberKey, recoveryKeyPair);
-  }
-
-  private static async getRecoveryPublicKeyFromJwks(jwks: JsonWebKeySet): Promise<CryptoKey> {
-    for (const key of jwks.keys) {
-      if (key.kid === RECOVERY_KEY_KID) {
-        return await crypto.subtle.importKey('jwk', key as JsonWebKey, RecoveryKey.KEY_DESIGNATION, true, []);
-      }
-    }
-    throw new Error('Recovery key not found in JWKS');
+    // not passing on the file: it is not encrypted for the new member key, so the recovered vault needs to be encrypted anew
+    return new UniversalVaultFormat(metadata, memberKey, committedRecoveryKey);
   }
 
   /**
-   * Creates the `vault.uvf` file
-   * @param apiURL absolute base URL of the API
-   * @param vault the vault
+   * Returns the `vault.uvf` file. A decrypted vault returns the validated file it was read from verbatim, and repeated calls return the same file. The metadata is only
+   * encrypted if there is no file containing it yet, i.e. for a new or recovered vault or after the metadata has been changed.
+   * @param apiURL absolute base URL of the API (used when encrypting)
+   * @param vault the vault (used when encrypting)
    * @returns `vault.uvf` file contents
    */
   public async createMetadataFile(apiURL: string, vault: VaultDto): Promise<string> {
-    return this.metadata.encrypt(apiURL, vault, this.memberKey, this.recoveryKey);
+    // every encryption wraps a fresh content key for the recipients, so an up-to-date file is never encrypted again
+    const payload = JSON.stringify(this.metadata.payload());
+    if (this.metadataFile?.payload !== payload) {
+      this.metadataFile = { contents: await this.metadata.encrypt(apiURL, vault, this.memberKey, this.recoveryKey), payload: payload };
+    }
+    return this.metadataFile.contents;
   }
 
   public async computeRootDirId(): Promise<Uint8Array<ArrayBuffer>> {

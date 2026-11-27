@@ -1,8 +1,9 @@
 import { base64, base64urlnopad } from '@scure/base';
+import JSZip from 'jszip';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { VaultDto } from '../../src/common/backend';
-import { UnwrapKeyError, UserKeys } from '../../src/common/crypto';
-import { JWEHeader, JsonJWE } from '../../src/common/jwe';
+import { OtherVaultMember, UnwrapKeyError, UserKeys } from '../../src/common/crypto';
+import { JWE, JWEHeader, JsonJWE, Recipient } from '../../src/common/jwe';
 import { MemberKey, MetadataPayload, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, validateProtectedHeader, validateRecipients } from '../../src/common/universalVaultFormat';
 import { UTF8 } from '../../src/common/util';
 
@@ -360,6 +361,23 @@ describe('UVF', () => {
         recoveryKey = new TestRecoveryKey(alicePub, alicePrv);
       });
 
+      it('verifyKeyPair() accepts a private key belonging to the public key', async () => {
+        await expect(recoveryKey.verifyKeyPair()).resolves.toBeUndefined();
+      });
+
+      it('verifyKeyPair() rejects a private key belonging to another public key', async () => {
+        const other = await RecoveryKey.create();
+        const mixed = new TestRecoveryKey(other.publicKey, recoveryKey.privateKey);
+
+        await expect(mixed.verifyKeyPair()).rejects.toThrow(/Recovery key pair mismatch/);
+      });
+
+      it('verifyKeyPair() rejects a missing private key', async () => {
+        const publicOnly = new TestRecoveryKey(recoveryKey.publicKey);
+
+        await expect(publicOnly.verifyKeyPair()).rejects.toThrow('Private key not available');
+      });
+
       it('serializePrivateKey()', async () => {
         const serialized = await recoveryKey.serializePrivateKey();
         expect(serialized).to.eq('MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDCi4K1Ts3DgTz/ufkLX7EGMHjGpJv+WJmFgyzLwwaDFSfLpDw0Kgf3FKK+LAsV8r+hZANiAARLOtFebIjxVYUmDV09Q1sVxz2Nm+NkR8fu6UojVSRcCW13tEZatx8XGrIY9zC7oBCEdRqDc68PMSvS5RA0Pg9cdBNc/kgMZ1iEmEv5YsqOcaNADDSs0bLlXb35pX7Kx5Y=');
@@ -397,7 +415,7 @@ describe('UVF', () => {
     });
 
     it('decrypt()', async () => {
-      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents, uvfKeySet: `{"keys": [${await uvf.recoveryKey.serializePublicKey()}]}` };
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents };
       const accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
 
       const decrypted = await UniversalVaultFormat.decrypt(vault, accessToken, alice);
@@ -408,8 +426,35 @@ describe('UVF', () => {
       expect(base64urlnopad.encode(decrypted.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
       expect(base64urlnopad.encode(decrypted.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
       await expect(decrypted.memberKey.serializeKey()).resolves.toBe(await uvf.memberKey.serializeKey());
-      expect(decrypted.recoveryKey.publicKey).to.not.be.undefined;
+      await expect(decrypted.recoveryKey.publicJwk()).resolves.toEqual(await uvf.recoveryKey.publicJwk());
       expect(decrypted.recoveryKey.privateKey).to.be.undefined;
+    });
+
+    it('decrypt() takes the recovery public key from the vault metadata, not from the server', async () => {
+      const attacker = await RecoveryKey.create();
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents, uvfKeySet: `{"keys": [${await attacker.serializePublicKey()}]}` };
+      const accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
+
+      const decrypted = await UniversalVaultFormat.decrypt(vault, accessToken, alice);
+
+      await expect(decrypted.recoveryKey.publicJwk()).resolves.toEqual(await uvf.recoveryKey.publicJwk());
+    });
+
+    it('decrypt() as owner yields the complete recovery key pair', async () => {
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents };
+      const accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey, true);
+
+      const decrypted = await UniversalVaultFormat.decrypt(vault, accessToken, alice);
+
+      await expect(decrypted.recoveryKey.createRecoveryKey()).resolves.toBe(await uvf.recoveryKey.createRecoveryKey());
+    });
+
+    it('decrypt() as owner rejects a recovery key that is not the one of the vault', async () => {
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents };
+      const otherRecoveryKey = await RecoveryKey.create();
+      const accessToken = await OtherVaultMember.withPublicKey(alice.ecdhKeyPair.publicKey).createAccessToken({ key: await uvf.memberKey.serializeKey(), recoveryKey: await otherRecoveryKey.serializePrivateKey() });
+
+      await expect(UniversalVaultFormat.decrypt(vault, accessToken, alice)).rejects.toThrow(/Recovery key pair mismatch/);
     });
 
     it('recover()', async () => {
@@ -431,6 +476,58 @@ describe('UVF', () => {
       const otherRecoveryKey = await (await RecoveryKey.create()).createRecoveryKey();
 
       await expect(UniversalVaultFormat.recover(vaultUvfFileContents, otherRecoveryKey)).rejects.toBeInstanceOf(UnwrapKeyError);
+    });
+
+    it('recover() rejects a file committing to another recovery public key than the one it is encrypted for', async () => {
+      const otherRecoveryKey = await RecoveryKey.create();
+      const payload = {
+        ...SPEC_PAYLOAD,
+        recipientDetails: {
+          'org.cryptomator.hub.memberkey': { alg: 'A256KW' },
+          'org.cryptomator.recoverykey': { alg: 'ECDH-ES+A256KW', jwk: await otherRecoveryKey.publicJwk() }
+        }
+      };
+      const protectedHeader: JWEHeader = { cty: 'json', crit: ['uvf.spec.version'], 'uvf.spec.version': 1 };
+      const recipients = [Recipient.a256kw('org.cryptomator.hub.memberkey', uvf.memberKey.key), Recipient.ecdhEs('org.cryptomator.recoverykey', uvf.recoveryKey.publicKey)] as const;
+      const uvfFile = JSON.stringify(await JWE.build(payload, protectedHeader).withRecipients(...recipients).toJson());
+      const recoveryKey = await uvf.recoveryKey.createRecoveryKey();
+
+      await expect(UniversalVaultFormat.recover(uvfFile, recoveryKey)).rejects.toThrow(/Recovery key pair mismatch/);
+    });
+
+    it('a recovered vault is encrypted anew for its new member key', async () => {
+      const recovered = await UniversalVaultFormat.recover(vaultUvfFileContents, await uvf.recoveryKey.createRecoveryKey());
+
+      const uvfFile = await recovered.createMetadataFile('https://example.com/api/', dto);
+
+      expect(uvfFile).to.not.eq(vaultUvfFileContents);
+      await expect(VaultMetadata.decryptWithMemberKey(uvfFile, recovered.memberKey)).resolves.toBeDefined();
+      await expect(VaultMetadata.decryptWithMemberKey(uvfFile, uvf.memberKey)).rejects.toBeInstanceOf(UnwrapKeyError);
+    });
+
+    it('a decrypted vault returns and exports the validated vault.uvf file verbatim', async () => {
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents };
+      const decrypted = await UniversalVaultFormat.decrypt(vault, await uvf.encryptForUser(alice.ecdhKeyPair.publicKey), alice);
+
+      const uvfFile = await decrypted.createMetadataFile('https://other.example.com/api/', dto);
+      const template = await JSZip.loadAsync(await (await decrypted.exportTemplate('https://other.example.com/api/', dto)).arrayBuffer());
+
+      expect(uvfFile).to.eq(vaultUvfFileContents);
+      await expect(template.file('vault.uvf')!.async('string')).resolves.toBe(vaultUvfFileContents);
+      expect(template.file('d/RZ/K7ZH7KBXULNEKBMGX3CU42PGUIAIX4/dir.uvf')).to.not.be.null;
+    });
+
+    it('createMetadataFile() encrypts once and only anew after the metadata changed', async () => {
+      const created = await UniversalVaultFormat.create({ enabled: false, trustThreshold: 1 });
+
+      const first = await created.createMetadataFile('https://example.com/api/', dto);
+      const second = await created.createMetadataFile('https://example.com/api/', dto);
+      created.metadata.automaticAccessGrant = { enabled: true, trustThreshold: 2 };
+      const afterChange = await created.createMetadataFile('https://example.com/api/', dto);
+
+      expect(second).to.eq(first);
+      expect(afterChange).to.not.eq(first);
+      expect((await VaultMetadata.decryptWithMemberKey(afterChange, created.memberKey)).automaticAccessGrant).to.eql({ enabled: true, trustThreshold: 2 });
     });
 
     it('decrypting rejects a file with an invalid protected header before using any key', async () => {
@@ -474,7 +571,13 @@ describe('UVF', () => {
 
       it('createMetadataFile() creates a vault.uvf file', async () => {
         const jwe = JSON.parse(vaultUvfFileContents) as JsonJWE;
-        expect(jwe.protected).to.not.be.empty;
+        expect(JSON.parse(UTF8.decode(base64urlnopad.decode(jwe.protected)))).to.eql({
+          cty: 'json',
+          crit: ['uvf.spec.version'],
+          'uvf.spec.version': 1,
+          'org.cryptomator.hub.canonical': 'https://example.com/api/vaults/123/uvf/vault.uvf',
+          enc: 'A256GCM'
+        });
         expect(jwe.recipients).to.have.lengthOf(2);
         expect(jwe.recipients.map(r => r.header.kid)).to.eql(['org.cryptomator.hub.memberkey', 'org.cryptomator.recoverykey']);
         expect(jwe.iv).to.not.be.empty;
