@@ -191,6 +191,9 @@
 
   "fetchError.title": "Fetching data failed",
 
+  "vaultRollbackWarning.title": "The keys of this vault are not the ones this browser has seen before.",
+  "vaultRollbackWarning.description": "Cryptomator Hub delivered vault metadata that lacks keys this browser already knows for this vault. This may be a sign of an attack. Please ask an owner of this vault whether this is expected, for example because the vault was restored from a backup. Until this is resolved, the vault can not be managed from this browser.",
+
   "createVault.enterRecoveryKey.title": "Recover Vault",
   "createVault.enterRecoveryKey.description": "Enter the recovery key and upload the vault metadata file of your vault to create a new one with the same keys.",
   "createVault.enterRecoveryKey.recoveryKey": "Recovery Key of Your Vault",

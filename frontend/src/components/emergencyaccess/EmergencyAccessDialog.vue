@@ -186,7 +186,7 @@ import ProcessAbortDialog from './ProcessAbortDialog.vue';
 import SegmentRing from './SegmentRing.vue';
 import type { MultiUserSelectExpose } from '../MultiUserSelectInputGroup.vue';
 import { VaultFormat8 } from '../../common/vaultFormat8';
-import { UniversalVaultFormat } from '../../common/universalVaultFormat';
+import { UniversalVaultFormat, VaultRollbackError } from '../../common/universalVaultFormat';
 
 const { t, d } = useI18n({ useScope: 'global' });
 
@@ -516,6 +516,8 @@ const initialFocus = computed(() => phase.value === 'start' && processType.value
 const errorMessage = computed(() => {
   if (onError.value instanceof PaymentRequiredError) {
     return t('vaultDetails.error.licenseViolated');
+  } else if (onError.value instanceof VaultRollbackError) {
+    return `${t('vaultRollbackWarning.title')} ${t('vaultRollbackWarning.description')}`;
   } else if (onError.value) {
     return t('common.unexpectedError', [onError.value.message]);
   } else if (phase.value === 'start' && conflictingProcessExists.value) {
@@ -852,7 +854,7 @@ async function completeRecovery() {
       showSuccess.value = true;
     } else if (process.type === 'CHANGE_PERMISSIONS') {
       const vaultKeys: AccessTokenProducing = isUvfVault(props.vault)
-        ? await UniversalVaultFormat.recover(props.vault.uvfMetadataFile, recoveredKey)
+        ? await UniversalVaultFormat.recoverVault(props.vault, recoveredKey)
         : await VaultFormat8.recover(recoveredKey);
 
       const pending = pendingPermissionChange.value;

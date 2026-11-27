@@ -31,10 +31,11 @@ export class DB {
 
   private static readonly NAME = 'hub';
   // bump when adding an object store, so existing databases get upgraded:
-  private static readonly VERSION = 2;
+  private static readonly VERSION = 3;
   public static readonly BROWSER_KEYS_STORE = 'keys'; // since version 1
   public static readonly PINNED_USER_KEYS_STORE = 'pinnedUserKeys'; // since version 2
-  private static readonly OBJECT_STORES = [DB.BROWSER_KEYS_STORE, DB.PINNED_USER_KEYS_STORE];
+  public static readonly PINNED_SEEDS_STORE = 'pinnedSeeds'; // since version 3
+  private static readonly OBJECT_STORES = [DB.BROWSER_KEYS_STORE, DB.PINNED_USER_KEYS_STORE, DB.PINNED_SEEDS_STORE];
 
   public static async transaction<T>(objectStore: string, mode: IDBTransactionMode, query: (transaction: IDBTransaction) => IDBRequest<T>): Promise<T> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {

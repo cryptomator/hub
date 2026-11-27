@@ -28,6 +28,19 @@
       <!-- the vault itself loaded, but (some of) the owner data did not -->
       <FetchError v-if="onFetchError" :error="onFetchError" :retry="allowRetryFetch ? fetchData : undefined" />
 
+      <!-- the vault's metadata lacks key material this browser has seen before -->
+      <div v-if="vaultRollbackDetected" class="rounded-md bg-red-50 p-4" role="alert">
+        <div class="flex">
+          <div class="shrink-0">
+            <ExclamationTriangleIcon class="h-5 w-5 text-red-400" aria-hidden="true" />
+          </div>
+          <div class="ml-3">
+            <h3 class="text-sm font-medium text-red-800">{{ t('vaultRollbackWarning.title') }}</h3>
+            <p class="mt-2 text-sm text-red-700">{{ t('vaultRollbackWarning.description') }}</p>
+          </div>
+        </div>
+      </div>
+
       <div>
         <h3 class="font-medium text-gray-900">{{ t('vaultDetails.confirmedMembers.title') }}</h3>
         <!-- rows present when the list appears stay still; rows added later (just granted) play animate-granted (1800 ms incl. delay); removed rows leave at once -->
@@ -227,7 +240,7 @@ import { useI18n } from 'vue-i18n';
 import backend, { AuthorityDto, GroupDto, ConflictError, EntitlementsDto, ForbiddenError, LicenseUserInfoDto, MemberDto, NotFoundError, PaymentRequiredError, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../common/backend';
 import licenseEntitlements from '../common/entitlements';
 import { JWT, JWTHeader } from '../common/jwt';
-import { UniversalVaultFormat, UnsupportedVaultFormatError } from '../common/universalVaultFormat';
+import { UniversalVaultFormat, UnsupportedVaultFormatError, VaultRollbackError } from '../common/universalVaultFormat';
 import userdata from '../common/userdata';
 import { VaultFormat8 } from '../common/vaultFormat8';
 import { unwrapVaultKeys } from '../common/vaultKeys';
@@ -298,6 +311,7 @@ const grantingEmergencyAccess = ref(false);
 const grantEmergencyAccessDialog = ref<typeof GrantEmergencyAccessDialog>();
 
 const vaultRecoveryRequired = ref<boolean>(false);
+const vaultRollbackDetected = ref<boolean>(false);
 
 const isLegacyVault = computed(() => vault.value?.authPublicKey !== undefined);
 const licenseViolated = computed(() => license.value?.isViolated() ?? false);
@@ -379,6 +393,7 @@ async function fetchOwnerData() {
   }
   // also called after claiming ownership or recovering the vault, so a previous failure must not stay visible
   onFetchError.value = undefined;
+  vaultRollbackDetected.value = false;
   try {
     const loadedMembers = await backend.vaults.getMembers(props.vaultId);
     await refreshTrusts();
@@ -402,6 +417,9 @@ async function fetchOwnerData() {
     } else if (error instanceof UnsupportedVaultFormatError) {
       console.error('Vault format not supported.', error);
       onFetchError.value = new UnsupportedVaultFormatError(t('vaultDetails.error.unsupportedVaultFormat'));
+    } else if (error instanceof VaultRollbackError) {
+      console.error('Vault metadata rejected.', error);
+      vaultRollbackDetected.value = true;
     } else {
       console.error('Retrieving ownership failed.', error);
       onFetchError.value = error instanceof Error ? error : new Error('Unknown Error');

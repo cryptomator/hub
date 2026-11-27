@@ -1,5 +1,5 @@
 <template>
-  <HubDialog v-model:open="open" :title="t('recoverVaultDialog.title')" :busy="processing" :error="onVaultRecoverError && t('common.unexpectedError', [onVaultRecoverError.message])" :initial-focus="recoveryKeyInput" @submit="recoverVault()" @closed="$emit('close')">
+  <HubDialog v-model:open="open" :title="t('recoverVaultDialog.title')" :busy="processing" :error="vaultRecoverErrorMessage" :initial-focus="recoveryKeyInput" @submit="recoverVault()" @closed="$emit('close')">
     <DialogDescription as="p" class="mt-2 text-sm text-gray-500">
       {{ t('recoverVaultDialog.description', [vault.name]) }}
     </DialogDescription>
@@ -38,11 +38,11 @@
 
 <script setup lang="ts">
 import { DialogDescription } from '@headlessui/vue';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import backend, { VaultDto, isUvfVault } from '../common/backend';
 import { AccessTokenProducing } from '../common/crypto';
-import { UniversalVaultFormat } from '../common/universalVaultFormat';
+import { UniversalVaultFormat, VaultRollbackError } from '../common/universalVaultFormat';
 import userdata from '../common/userdata';
 import { VaultFormat8 } from '../common/vaultFormat8';
 import { primaryButton, secondaryButton } from './dialogButtons';
@@ -56,6 +56,15 @@ const recoveryKeyInput = ref<HTMLTextAreaElement>();
 
 const recoveryKeyError = ref<string>();
 const onVaultRecoverError = ref<Error>();
+const vaultRecoverErrorMessage = computed(() => {
+  if (onVaultRecoverError.value instanceof VaultRollbackError) {
+    return `${t('vaultRollbackWarning.title')} ${t('vaultRollbackWarning.description')}`;
+  } else if (onVaultRecoverError.value) {
+    return t('common.unexpectedError', [onVaultRecoverError.value.message]);
+  } else {
+    return undefined;
+  }
+});
 
 const recoveryKey = ref('');
 
@@ -114,9 +123,12 @@ async function recoverVault() {
 async function decodeRecoveryKey(): Promise<AccessTokenProducing | undefined> {
   try {
     return isUvfVault(props.vault)
-      ? await UniversalVaultFormat.recover(props.vault.uvfMetadataFile, recoveryKey.value)
+      ? await UniversalVaultFormat.recoverVault(props.vault, recoveryKey.value)
       : await VaultFormat8.recover(recoveryKey.value);
-  } catch {
+  } catch (error) {
+    if (error instanceof VaultRollbackError) {
+      throw error; // the recovery key is fine, the vault metadata is not
+    }
     // Decode errors quote parts of the entered key, so don't log the error itself.
     console.error('Recovery key rejected.');
     return undefined;

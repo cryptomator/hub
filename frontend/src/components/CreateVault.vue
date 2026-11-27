@@ -759,6 +759,8 @@ async function createVault() {
     }
     await backend.vaults.createOrUpdateVault(vault.value);
     await backend.vaults.grantAccess(vault.value.id, ownerGrant);
+    // from now on, this browser rejects any version of the vault's metadata lacking the seeds it has just stored:
+    await uvfVault.value?.pinSeeds(vault.value.id);
     state.value = State.Finished;
   } catch (error) {
     console.error('Creating vault failed.', error);

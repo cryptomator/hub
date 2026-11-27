@@ -1,11 +1,11 @@
 import { base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VaultDto } from '../../src/common/backend';
 import { OtherVaultMember, UnwrapKeyError, UserKeys } from '../../src/common/crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from '../../src/common/jwe';
-import { MemberKey, MetadataPayload, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, validateProtectedHeader, validateRecipients } from '../../src/common/universalVaultFormat';
-import { UTF8 } from '../../src/common/util';
+import { MemberKey, MetadataPayload, PinnedSeeds, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, VaultRollbackError, validateProtectedHeader, validateRecipients } from '../../src/common/universalVaultFormat';
+import { DB, UTF8 } from '../../src/common/util';
 
 // example payload from the UVF specification (vault-metadata/README.md); seed IDs are the first four bytes of kdf(seed, 32, "seedDigest")
 const SPEC_PAYLOAD = {
@@ -60,6 +60,54 @@ describe('UVF', () => {
     const aliceEcdh: CryptoKeyPair = { privateKey: await aliceEcdhPrv, publicKey: await aliceEcdhPub };
     const aliceEcdsa: CryptoKeyPair = { privateKey: await aliceEcdsaPrv, publicKey: await aliceEcdsaPub };
     alice = new TestUserKeys(aliceEcdh, aliceEcdsa);
+  });
+
+  // in-memory replacement for the browser's IndexedDB, which the test environment lacks; empty before each test
+  beforeEach(() => {
+    const objectStores = new Map<string, Map<IDBValidKey, unknown>>();
+    vi.spyOn(DB, 'transaction').mockImplementation(async <T>(objectStore: string, _mode: IDBTransactionMode, query: (transaction: IDBTransaction) => IDBRequest<T>) => {
+      const entries = objectStores.get(objectStore) ?? new Map<IDBValidKey, unknown>();
+      objectStores.set(objectStore, entries);
+      const store = {
+        get: (key: IDBValidKey) => ({ result: entries.get(key) }),
+        put: (value: unknown, key: IDBValidKey) => {
+          entries.set(key, value);
+          return { result: key };
+        }
+      };
+      return query({ objectStore: () => store } as unknown as IDBTransaction).result;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('PinnedSeeds', () => {
+    it('assertContainedIn() accepts digests containing all pinned ones', () => {
+      const pinned = PinnedSeeds.of(['digest1', 'digest2']);
+
+      expect(() => pinned.assertContainedIn(new Set(['digest1', 'digest2']))).to.not.throw();
+      expect(() => pinned.assertContainedIn(new Set(['digest3', 'digest2', 'digest1']))).to.not.throw();
+    });
+
+    it('assertContainedIn() rejects digests lacking a pinned one', () => {
+      const pinned = PinnedSeeds.of(['digest1', 'digest2']);
+
+      expect(() => pinned.assertContainedIn(new Set(['digest1']))).to.throw(VaultRollbackError);
+      expect(() => pinned.assertContainedIn(new Set(['digest1', 'digest3']))).to.throw(VaultRollbackError);
+      expect(() => pinned.assertContainedIn(new Set())).to.throw(VaultRollbackError);
+    });
+
+    it('load() returns what store() pinned for the same vault only', async () => {
+      await PinnedSeeds.of(['digest1', 'digest2']).store('vault1');
+
+      const pinned = await PinnedSeeds.load('vault1');
+      const pinnedForOtherVault = await PinnedSeeds.load('vault2');
+
+      expect(pinned?.digests).to.eql(new Set(['digest1', 'digest2']));
+      expect(pinnedForOtherVault).to.be.undefined;
+    });
   });
 
   describe('MemberKey', () => {
@@ -133,6 +181,15 @@ describe('UVF', () => {
 
       it.each([0, 45, -2, 220.5, '220', null])('rejects nameShorteningThreshold %s', async (threshold) => {
         await expect(VaultMetadata.createFromJson(withField('nameShorteningThreshold', threshold))).rejects.toThrow(/Invalid nameShorteningThreshold/);
+      });
+
+      it('seedDigests() yields one 32 byte digest per seed, each starting with the seed ID', async () => {
+        const parsed = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
+
+        const digests = [...await parsed.seedDigests()].map(digest => base64urlnopad.decode(digest));
+
+        expect(digests.map(digest => digest.length)).to.eql([32, 32, 32]);
+        expect(digests.map(digest => base64urlnopad.encode(digest.slice(0, 4)))).to.have.members(['DU3kfQ', 'YuRlmw', 'q8ZMqw']);
       });
 
       it('rejects seed IDs that are not derived from their seed', async () => {
@@ -545,6 +602,70 @@ describe('UVF', () => {
       expect(uvfFile).to.not.eq(vaultUvfFileContents);
       await expect(VaultMetadata.decryptWithMemberKey(uvfFile, recovered.memberKey)).resolves.toBeDefined();
       await expect(VaultMetadata.decryptWithMemberKey(uvfFile, uvf.memberKey)).rejects.toBeInstanceOf(UnwrapKeyError);
+    });
+
+    describe('seed pinning', () => {
+      let vault: VaultDto;
+      let accessToken: string;
+      let recoveryKey: string;
+      let seedDigests: string[];
+
+      beforeAll(async () => {
+        vault = { ...dto, uvfMetadataFile: vaultUvfFileContents };
+        accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
+        recoveryKey = await uvf.recoveryKey.createRecoveryKey();
+        seedDigests = [...await uvf.metadata.seedDigests()];
+      });
+
+      it('decrypt() pins the seeds of a vault seen for the first time', async () => {
+        await UniversalVaultFormat.decrypt(vault, accessToken, alice);
+
+        expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(new Set(seedDigests));
+      });
+
+      it('decrypt() accepts metadata containing more seeds than pinned and pins the new ones', async () => {
+        await PinnedSeeds.of(seedDigests.slice(0, 1)).store(vault.id); // as if this browser had only seen the vault before its keys were rotated
+
+        await UniversalVaultFormat.decrypt(vault, accessToken, alice);
+
+        expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(new Set(seedDigests));
+      });
+
+      it('decrypt() rejects metadata lacking a pinned seed and leaves the pins untouched', async () => {
+        const pinned = [...seedDigests, 'digestOfSeedMissingInThisVersion']; // as if this browser had seen a newer version of the metadata
+        await PinnedSeeds.of(pinned).store(vault.id);
+
+        await expect(UniversalVaultFormat.decrypt(vault, accessToken, alice)).rejects.toBeInstanceOf(VaultRollbackError);
+
+        expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(new Set(pinned));
+      });
+
+      it('decrypt() checks the pins of the given vault only', async () => {
+        await PinnedSeeds.of(['digestOfSeedOfAnotherVault']).store('456');
+
+        await expect(UniversalVaultFormat.decrypt(vault, accessToken, alice)).resolves.toBeDefined();
+      });
+
+      it('recoverVault() pins the seeds, too', async () => {
+        await UniversalVaultFormat.recoverVault({ ...dto, uvfMetadataFile: vaultUvfFileContents }, recoveryKey);
+
+        expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(new Set(seedDigests));
+      });
+
+      it('recoverVault() rejects metadata lacking a pinned seed, whereas recover() does not consult the pins', async () => {
+        await PinnedSeeds.of([...seedDigests, 'digestOfSeedMissingInThisVersion']).store(vault.id);
+
+        await expect(UniversalVaultFormat.recoverVault({ ...dto, uvfMetadataFile: vaultUvfFileContents }, recoveryKey)).rejects.toBeInstanceOf(VaultRollbackError);
+        await expect(UniversalVaultFormat.recover(vaultUvfFileContents, recoveryKey)).resolves.toBeDefined();
+      });
+
+      it('pinSeeds() pins the seeds of a newly created vault', async () => {
+        const created = await UniversalVaultFormat.create({ enabled: false, trustThreshold: 1 });
+
+        await created.pinSeeds('789');
+
+        expect((await PinnedSeeds.load('789'))?.digests).to.eql(await created.metadata.seedDigests());
+      });
     });
 
     it('a decrypted vault returns and exports the validated vault.uvf file verbatim', async () => {

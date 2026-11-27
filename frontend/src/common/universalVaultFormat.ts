@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { VaultDto } from './backend';
 import { AccessTokenPayload, AccessTokenProducing, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from './jwe';
-import { CRC32, UTF8, wordEncoder } from './util';
+import { CRC32, DB, UTF8, wordEncoder } from './util';
 
 /** Key ID of the member key (`A256KW`) recipient of a `vault.uvf` file. */
 export const MEMBER_KEY_KID = 'org.cryptomator.hub.memberkey';
@@ -293,6 +293,78 @@ export class UnsupportedVaultFormatError extends Error {
 
 }
 
+/**
+ * Thrown when a `vault.uvf` file lacks a seed that this browser has seen in an earlier, validated version of the file. Either an outdated version of the file is being
+ * presented, or one that somebody authored anew, e.g. a former member of the vault trying to make others encrypt for seeds they know.
+ */
+export class VaultRollbackError extends Error {
+
+  constructor() {
+    super('Vault metadata lacks a previously seen seed. It may be outdated or forged.');
+    this.name = 'VaultRollbackError';
+  }
+
+}
+
+// #region Seed pinning
+/**
+ * The digests of all seeds this browser has seen in validated versions of a vault's metadata file, pinned in the browser's IndexedDB.
+ *
+ * A `vault.uvf` file carries no version counter, but every security-relevant change to it adds a seed. A file lacking a seed that has been seen before is therefore
+ * outdated or forged. The digest of a seed reveals nothing about the seed, but can not be produced without knowing it.
+ * @see https://github.com/encryption-alliance/unified-vault-format/blob/develop/implementation-notes.md#seed-pinning
+ */
+export class PinnedSeeds {
+
+  protected constructor(readonly digests: ReadonlySet<string>) { }
+
+  /**
+   * Pins the given seed digests, which must stem from a validated metadata file.
+   * @param digests The base64url-encoded seed digests to pin
+   * @returns The pinned seed digests (not yet stored)
+   */
+  public static of(digests: Iterable<string>): PinnedSeeds {
+    return new PinnedSeeds(new Set(digests));
+  }
+
+  /**
+   * Attempts to load previously pinned seed digests from the browser's IndexedDB.
+   * @param vaultId The vault whose pinned seed digests to load
+   * @returns The pinned seed digests, if any
+   */
+  public static async load(vaultId: string): Promise<PinnedSeeds | undefined> {
+    const pinned: string[] | undefined = await DB.transaction(DB.PINNED_SEEDS_STORE, 'readonly', tx => {
+      return tx.objectStore(DB.PINNED_SEEDS_STORE).get(vaultId);
+    });
+    return pinned ? PinnedSeeds.of(pinned) : undefined;
+  }
+
+  /**
+   * Stores the pinned seed digests in the browser's IndexedDB, replacing any previous pin of the vault.
+   * @param vaultId The vault whose seed digests are pinned
+   */
+  public async store(vaultId: string): Promise<void> {
+    await DB.transaction(DB.PINNED_SEEDS_STORE, 'readwrite', tx => {
+      return tx.objectStore(DB.PINNED_SEEDS_STORE).put([...this.digests], vaultId);
+    });
+  }
+
+  /**
+   * Asserts that every pinned seed digest is among the given ones.
+   * @param digests The base64url-encoded digests of the seeds of a metadata file
+   * @throws {VaultRollbackError} if a pinned seed digest is missing
+   */
+  public assertContainedIn(digests: ReadonlySet<string>): void {
+    for (const pinned of this.digests) {
+      if (!digests.has(pinned)) {
+        throw new VaultRollbackError();
+      }
+    }
+  }
+
+}
+// #endregion
+
 // #region Vault metadata
 /**
  * The UVF Metadata file
@@ -347,6 +419,15 @@ export class VaultMetadata {
       throw new Error('Illegal State');
     }
     return this.seeds.get(this.latestSeedId)!;
+  }
+
+  /**
+   * Computes the digests of all seeds, which identify the seeds without revealing anything about them.
+   * @returns the base64url-encoded 32 byte digest of every seed
+   */
+  public async seedDigests(): Promise<Set<string>> {
+    const digests = await Promise.all([...this.seeds.values()].map(seed => computeSeedDigest(seed, this.kdfSalt)));
+    return new Set(digests.map(digest => base64urlnopad.encode(digest)));
   }
 
   /**
@@ -670,6 +751,7 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
    * @param accessToken The vault member's access token
    * @param userKeyPair THe vault member's key pair
    * @returns The decrypted vault
+   * @throws {VaultRollbackError} if the vault metadata lacks a seed this browser has seen for this vault before
    * @throws Error if the vault metadata is invalid or the recovery key shared with a vault owner is not the vault's recovery key
    */
   public static async decrypt(vault: VaultDto, accessToken: string, userKeyPair: UserKeys): Promise<UniversalVaultFormat> {
@@ -681,7 +763,24 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
     const metadata = await VaultMetadata.decryptWithMemberKey(vault.uvfMetadataFile, memberKey);
     const recoveryPrivateKey = payload.recoveryKey ? base64.decode(payload.recoveryKey) as Uint8Array<ArrayBuffer> : undefined;
     const recoveryKey = await UniversalVaultFormat.committedRecoveryKey(metadata, recoveryPrivateKey);
-    return new UniversalVaultFormat(metadata, memberKey, recoveryKey, vault.uvfMetadataFile);
+    const uvf = new UniversalVaultFormat(metadata, memberKey, recoveryKey, vault.uvfMetadataFile);
+    await uvf.pinSeeds(vault.id);
+    return uvf;
+  }
+
+  /**
+   * Makes this browser remember the seeds of this vault, so that it will reject any later version of the vault metadata lacking one of them. To be called for metadata
+   * that has been validated or created by this browser only.
+   * @param vaultId The ID of this vault
+   * @throws {VaultRollbackError} if this vault lacks a seed this browser has already seen for the given vault ID
+   */
+  public async pinSeeds(vaultId: string): Promise<void> {
+    const digests = await this.metadata.seedDigests();
+    const pinned = await PinnedSeeds.load(vaultId);
+    pinned?.assertContainedIn(digests);
+    if (digests.size !== pinned?.digests.size) { // containing all pinned ones, a different size means newly seen seeds
+      await PinnedSeeds.of(digests).store(vaultId);
+    }
   }
 
   // The vault's recovery key as committed in the (authenticated) payload of the vault metadata, never as claimed by the server. If given, the private key must belong to it.
@@ -704,7 +803,22 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   }
 
   /**
+   * Recovers a vault known to this Hub using the recovery key. After recovery, all access tokens need to be re-issued.
+   * @param vault The vault to recover
+   * @param recoveryKey the vault's recovery key encoded into human-readable words
+   * @returns The recovered vault
+   * @throws {VaultRollbackError} if the vault metadata lacks a seed this browser has seen for this vault before
+   */
+  public static async recoverVault(vault: VaultDto & { uvfMetadataFile: string }, recoveryKey: string): Promise<UniversalVaultFormat> {
+    const uvf = await UniversalVaultFormat.recover(vault.uvfMetadataFile, recoveryKey);
+    await uvf.pinSeeds(vault.id);
+    return uvf;
+  }
+
+  /**
    * Recover the `vault.uvf` file using the recovery key. After recovery, all access tokens need to be re-issued.
+   *
+   * This does not check the seeds against the ones this browser has seen before. Use {@link recoverVault} for a vault known to this Hub.
    * @param uvfMetadataFile contents of the `vault.uvf` file
    * @param recoveryKey the vault's recovery key encoded into human-readable words
    * @returns The recovered vault
@@ -814,16 +928,27 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
 }
 
 /**
- * Derives the ID of a seed, which is the first four bytes of its digest `kdf(seed, 32, "seedDigest")`.
+ * Computes the digest of a seed, i.e. `kdf(seed, 32, "seedDigest")`.
+ * @param seed the 32 byte seed
+ * @param kdfSalt the vault's KDF salt
+ * @returns the 32 byte digest
+ * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#seed-ids
+ */
+async function computeSeedDigest(seed: Uint8Array<ArrayBuffer>, kdfSalt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await crypto.subtle.importKey('raw', seed, { name: 'HKDF' }, false, ['deriveBits']);
+  const digest = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-512', salt: kdfSalt, info: UTF8.encode('seedDigest') }, key, 256);
+  return new Uint8Array(digest);
+}
+
+/**
+ * Derives the ID of a seed, which is the first four bytes of its digest.
  * @param seed the 32 byte seed
  * @param kdfSalt the vault's KDF salt
  * @returns the seed ID as a 32 bit big endian number
- * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#seed-ids
  */
 async function computeSeedId(seed: Uint8Array<ArrayBuffer>, kdfSalt: Uint8Array<ArrayBuffer>): Promise<number> {
-  const key = await crypto.subtle.importKey('raw', seed, { name: 'HKDF' }, false, ['deriveBits']);
-  const digest = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-512', salt: kdfSalt, info: UTF8.encode('seedDigest') }, key, 256);
-  return new DataView(digest).getUint32(0, false);
+  const digest = await computeSeedDigest(seed, kdfSalt);
+  return new DataView(digest.buffer).getUint32(0, false);
 }
 
 /**
