@@ -269,17 +269,6 @@ export class RecoveryKey {
     };
   }
 
-  /**
-   * Encodes the public key
-   * @returns public key in JWK format
-   */
-  public async serializePublicKey(): Promise<string> {
-    return JSON.stringify({
-      kid: RECOVERY_KEY_KID,
-      ...await this.publicJwk()
-    });
-  }
-
 }
 
 export class DecodeUvfRecoveryKeyError extends Error {

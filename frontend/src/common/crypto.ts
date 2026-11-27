@@ -3,14 +3,6 @@ import { base16, base64, base64urlnopad } from '@scure/base';
 import { JWE, Recipient } from './jwe';
 import { DB, UTF8 } from './util';
 
-/**
- * Represents a JSON Web Key (JWK) as defined in RFC 7517.
- * @see https://datatracker.ietf.org/doc/html/rfc7517#section-5
- */
-export type JsonWebKeySet = {
-  keys: JsonWebKey & { kid?: string }[] // RFC defines kid, but webcrypto spec does not
-};
-
 export class UnwrapKeyError extends Error {
 
   readonly actualError: unknown;

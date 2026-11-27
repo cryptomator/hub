@@ -300,7 +300,7 @@ describe('UVF', () => {
       });
 
       it('decrypt(encrypt(orig)) == orig', async () => {
-        const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} };
+        const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {}, format: 'UVF' };
         const vaultMemberKey = await MemberKey.create();
         const recoveryKey = await RecoveryKey.create();
 
@@ -329,7 +329,7 @@ describe('UVF', () => {
       });
 
       it('encrypt() carries over what it does not interpret', async () => {
-        const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} };
+        const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {}, format: 'UVF' };
         const memberKey = await MemberKey.create();
         const recoveryKey = await RecoveryKey.create();
         const recipients = [Recipient.a256kw('org.cryptomator.hub.memberkey', memberKey.key), Recipient.ecdhEs('org.cryptomator.recoverykey', recoveryKey.publicKey)] as const;
@@ -380,7 +380,7 @@ describe('UVF', () => {
       const recoveryKey = await RecoveryKey.recover(serialized);
 
       await Promise.all([
-        expect(recoveryKey.serializePublicKey()).resolves.toBe('{"kid":"org.cryptomator.recoverykey","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}'),
+        expect(recoveryKey.publicJwk()).resolves.toEqual(alicePublic),
         expect(recoveryKey.serializePrivateKey()).resolves.toBe('MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDCi4K1Ts3DgTz/ufkLX7EGMHjGpJv+WJmFgyzLwwaDFSfLpDw0Kgf3FKK+LAsV8r+hZANiAARLOtFebIjxVYUmDV09Q1sVxz2Nm+NkR8fu6UojVSRcCW13tEZatx8XGrIY9zC7oBCEdRqDc68PMSvS5RA0Pg9cdBNc/kgMZ1iEmEv5YsqOcaNADDSs0bLlXb35pX7Kx5Y=')
       ]);
     });
@@ -435,9 +435,9 @@ describe('UVF', () => {
         expect(serialized).to.eq('MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDCi4K1Ts3DgTz/ufkLX7EGMHjGpJv+WJmFgyzLwwaDFSfLpDw0Kgf3FKK+LAsV8r+hZANiAARLOtFebIjxVYUmDV09Q1sVxz2Nm+NkR8fu6UojVSRcCW13tEZatx8XGrIY9zC7oBCEdRqDc68PMSvS5RA0Pg9cdBNc/kgMZ1iEmEv5YsqOcaNADDSs0bLlXb35pX7Kx5Y=');
       });
 
-      it('serializePublicKey()', async () => {
-        const serialized = await recoveryKey.serializePublicKey();
-        expect(serialized).to.eq('{"kid":"org.cryptomator.recoverykey","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}');
+      it('publicJwk() consists of nothing but key type, curve and coordinates', async () => {
+        const jwk = await recoveryKey.publicJwk();
+        expect(jwk).to.eql(alicePublic);
       });
 
       it('createRecoveryKey()', async () => {
@@ -448,7 +448,7 @@ describe('UVF', () => {
   });
 
   describe('UniversalVaultFormat', () => {
-    const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} };
+    const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {}, format: 'UVF' };
     let uvf: UniversalVaultFormat; // the spec example vault with a random member key and recovery key
     let vaultUvfFileContents: string;
 
@@ -480,16 +480,6 @@ describe('UVF', () => {
       await expect(decrypted.memberKey.serializeKey()).resolves.toBe(await uvf.memberKey.serializeKey());
       await expect(decrypted.recoveryKey.publicJwk()).resolves.toEqual(await uvf.recoveryKey.publicJwk());
       expect(decrypted.recoveryKey.privateKey).to.be.undefined;
-    });
-
-    it('decrypt() takes the recovery public key from the vault metadata, not from the server', async () => {
-      const attacker = await RecoveryKey.create();
-      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents, uvfKeySet: `{"keys": [${await attacker.serializePublicKey()}]}` };
-      const accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
-
-      const decrypted = await UniversalVaultFormat.decrypt(vault, accessToken, alice);
-
-      await expect(decrypted.recoveryKey.publicJwk()).resolves.toEqual(await uvf.recoveryKey.publicJwk());
     });
 
     it('decrypt() as owner yields the complete recovery key pair', async () => {
@@ -635,18 +625,6 @@ describe('UVF', () => {
         expect(jwe.iv).to.not.be.empty;
         expect(jwe.ciphertext).to.not.be.empty;
         expect(jwe.tag).to.not.be.empty;
-      });
-
-      it('serializePublicKey() creates a JWK-encoded representation', async () => {
-        const json = await uvf.recoveryKey.serializePublicKey();
-        expect(json).to.not.be.undefined;
-        const jwk = JSON.parse(json) as JsonWebKey & { kid: string };
-        expect(jwk.kty).to.eq('EC');
-        expect(jwk.crv).to.eq('P-384');
-        expect(jwk.x).to.not.be.empty;
-        expect(jwk.y).to.not.be.empty;
-        expect(jwk.d).to.be.undefined;
-        expect(jwk.kid).to.not.be.empty;
       });
 
       it('computeRootDirId() deterministically creates a dir ID', async () => {

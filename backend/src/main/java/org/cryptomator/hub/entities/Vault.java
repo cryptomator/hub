@@ -1,11 +1,15 @@
 package org.cryptomator.hub.entities;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
@@ -127,13 +131,13 @@ public class Vault {
 	@Column(name = "emergency_key_share")
 	private Map<String, String> emergencyKeyShares = new HashMap<>();
 
+	@Column(name = "format", nullable = false)
+	@Enumerated(EnumType.STRING)
+	private Format format;
+
 	@Column(name = "uvf_metadata_file")
 	@Nullable
 	private String uvfMetadataFile;
-
-	@Column(name = "uvf_jwks")
-	@Nullable
-	private String uvfKeySet;
 
 	public Optional<ECPublicKey> getAuthenticationPublicKeyOptional() {
 		if (authenticationPublicKey == null) {
@@ -273,12 +277,12 @@ public class Vault {
 		this.uvfMetadataFile = uvfMetadataFile;
 	}
 
-	public @Nullable String getUvfKeySet() {
-		return uvfKeySet;
+	public Format getFormat() {
+		return format;
 	}
 
-	public void setUvfKeySet(@Nullable String uvfKeySet) {
-		this.uvfKeySet = uvfKeySet;
+	public void setFormat(Format format) {
+		this.format = format;
 	}
 
 	@Override
@@ -309,9 +313,27 @@ public class Vault {
 				", requiredEmergencyKeyShares='" + requiredEmergencyKeyShares + '\'' +
 				", emergencyKeyShares=" + emergencyKeyShares.keySet().stream().collect(Collectors.joining(", ")) +
 				", archived='" + archived + '\'' +
+				", format='" + format + '\'' +
 				", uvfMetadataFile='" + uvfMetadataFile + '\'' +
-				", uvfKeySet='" + uvfKeySet + '\'' +
 				'}';
+	}
+
+	/**
+	 * The vault format, which determines how clients derive keys from the vault's metadata and what the Hub stores of it.
+	 */
+	@RegisterForReflection // part of the REST API (de)serialized by Jackson, which reads the constants' annotations reflectively; explicit, as the native image is not covered by tests
+	public enum Format {
+		/**
+		 * Cryptomator Vault Format 8, whose metadata file ({@code vault.cryptomator}) is not stored by the Hub.
+		 */
+		@JsonProperty("VAULT_FORMAT_8")
+		VAULT_FORMAT_8,
+
+		/**
+		 * Unified Vault Format, whose metadata file ({@code vault.uvf}) is stored by the Hub.
+		 */
+		@JsonProperty("UVF")
+		UVF
 	}
 
 	@ApplicationScoped

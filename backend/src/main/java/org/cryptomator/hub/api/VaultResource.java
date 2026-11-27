@@ -565,18 +565,6 @@ public class VaultResource {
 		return vaultRepo.findByIdOptional(vaultId).map(Vault::getUvfMetadataFile).orElseThrow(NotFoundException::new);
 	}
 
-	@GET
-	@Path("/{vaultId}/uvf/jwks.json")
-	@RolesAllowed("user")
-	@Transactional
-	@Produces(MediaType.APPLICATION_JSON)
-	@Operation(summary = "get public vault keys", description = "retrieves a JWK Set containing public keys related to this vault")
-	@APIResponse(responseCode = "200")
-	@APIResponse(responseCode = "404", description = "unknown vault")
-	public String getUvfKeys(@PathParam("vaultId") UUID vaultId) {
-		return vaultRepo.findByIdOptional(vaultId).map(Vault::getUvfKeySet).orElseThrow(NotFoundException::new);
-	}
-
 	@POST
 	@Path("/{vaultId}/access-tokens")
 	@RolesAllowed("user")
@@ -710,9 +698,10 @@ public class VaultResource {
 	@Produces(MediaType.APPLICATION_JSON)
 	@Transactional
 	@Operation(summary = "creates or updates a vault",
-			description = "Creates or updates a vault with the given vault id. The id and creationTime in the vaultDto are always ignored. The archived field is always ignored (use the dedicated endpoint). On creation, the current server time is used. On update, only the name and description fields are considered.")
+			description = "Creates or updates a vault with the given vault id. The id and creationTime in the vaultDto are always ignored. The archived field is always ignored (use the dedicated endpoint). On creation, the current server time is used. The format and the UVF metadata file are fixed on creation. On update, only the name, description and emergency key shares are considered.")
 	@APIResponse(responseCode = "200", description = "existing vault updated")
 	@APIResponse(responseCode = "201", description = "new vault created")
+	@APIResponse(responseCode = "400", description = "the given format contradicts the presence of a UVF metadata file")
 	@APIResponse(responseCode = "402", description = "number of licensed seats is exceeded")
 	public Response createOrUpdate(@PathParam("vaultId") UUID vaultId, @Valid @NotNull VaultDto vaultDto) {
 		User currentUser = userRepo.findById(jwt.getSubject());
@@ -731,6 +720,9 @@ public class VaultResource {
 			vault = new Vault();
 			vault.setId(vaultId);
 			vault.setCreationTime(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+			// format and metadata file are fixed on creation:
+			vault.setFormat(requireConsistentFormat(vaultDto));
+			vault.setUvfMetadataFile(vaultDto.uvfMetadataFile);
 		}
 		// set regardless of whether vault is new or existing:
 		vault.setName(vaultDto.name);
@@ -738,8 +730,6 @@ public class VaultResource {
 		var oldEmergencyKeyShares = vault.getEmergencyKeyShares().values();
 		vault.setRequiredEmergencyKeyShares(vaultDto.requiredEmergencyKeyShares);
 		vault.setEmergencyKeyShares(vaultDto.emergencyKeyShares);
-		vault.setUvfMetadataFile(vaultDto.uvfMetadataFile);
-		vault.setUvfKeySet(vaultDto.uvfKeySet);
 
 		vaultRepo.persistAndFlush(vault); // trigger PersistenceException before we continue with
 
@@ -839,6 +829,15 @@ public class VaultResource {
 		return Response.ok(VaultDto.fromEntity(vault), MediaType.APPLICATION_JSON).build();
 	}
 
+	// The format of a new vault is what the presence of a UVF metadata file implies. Clients may state it, but not contradict it.
+	private static Vault.Format requireConsistentFormat(VaultDto vaultDto) {
+		var impliedFormat = vaultDto.uvfMetadataFile == null ? Vault.Format.VAULT_FORMAT_8 : Vault.Format.UVF;
+		if (vaultDto.format != null && vaultDto.format != impliedFormat) {
+			throw new BadRequestException("Vault format %s contradicts the %s of a UVF metadata file.".formatted(vaultDto.format, vaultDto.uvfMetadataFile == null ? "absence" : "presence"));
+		}
+		return impliedFormat;
+	}
+
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record VaultDto(@JsonProperty("id") @NotNull UUID id,
 						   @JsonProperty("name") @NoHtmlOrScriptChars @NotBlank String name,
@@ -847,8 +846,8 @@ public class VaultResource {
 						   @JsonProperty("archived") boolean archived,
 						   @JsonProperty("requiredEmergencyKeyShares") @Min(0) int requiredEmergencyKeyShares,
 						   @JsonProperty("emergencyKeyShares") @NotNull Map<String, String> emergencyKeyShares,
+						   @JsonProperty("format") Vault.@Nullable Format format, // always present in responses; in requests only considered when creating a vault, where it may be omitted
 						   @JsonProperty("uvfMetadataFile") @Nullable String uvfMetadataFile,
-						   @JsonProperty("uvfKeySet") @Nullable String uvfKeySet,
 						   // Legacy properties ("Vault Admin Password"):
 						   @JsonProperty("masterkey") @OnlyBase64Chars @Nullable String masterkey, @JsonProperty("iterations") @Nullable Integer iterations, @JsonProperty("salt") @OnlyBase64Chars @Nullable String salt,
 						   @JsonProperty("authPublicKey") @OnlyBase64Chars @Nullable String authPublicKey, @JsonProperty("authPrivateKey") @OnlyBase64Chars @Nullable String authPrivateKey
@@ -856,8 +855,9 @@ public class VaultResource {
 
 		public static VaultDto fromEntity(Vault entity) {
 			return new VaultDto(entity.getId(), entity.getName(), entity.getCreationTime().truncatedTo(ChronoUnit.MILLIS), entity.getDescription(), entity.isArchived(), entity.getRequiredEmergencyKeyShares(), entity.getEmergencyKeyShares(),
+					entity.getFormat(),
 					// uvf:
-					entity.getUvfMetadataFile(), entity.getUvfKeySet(),
+					entity.getUvfMetadataFile(),
 					// legacy properties:
 					entity.getMasterkey(), entity.getIterations(), entity.getSalt(), entity.getAuthenticationPublicKey(), entity.getAuthenticationPrivateKey());
 		}

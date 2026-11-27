@@ -52,12 +52,27 @@ export type VaultDto = {
   authPublicKey?: string;
   authPrivateKey?: string;
 
-  uvfMetadataFile?: string;
-  uvfKeySet?: string;
+  format: VaultFormat;
+  uvfMetadataFile?: string; // present if and only if format is 'UVF'
 };
 
-export function isUvfVault(v: VaultDto): v is VaultDto & { uvfMetadataFile: string; uvfKeySet: string } {
-  return typeof v.uvfMetadataFile === 'string' && typeof v.uvfKeySet === 'string';
+export type VaultFormat = 'VAULT_FORMAT_8' | 'UVF';
+
+/**
+ * Tells whether the given vault is a UVF vault. The format is claimed by the server and merely selects how the vault's key material is processed. It is not a reason
+ * to trust any key: the keys of either format authenticate what they are used for.
+ * @param v a vault
+ * @returns `true` for a UVF vault, `false` for a Vault Format 8 vault
+ * @throws Error if a UVF vault lacks its metadata file
+ */
+export function isUvfVault(v: VaultDto): v is VaultDto & { format: 'UVF', uvfMetadataFile: string } {
+  if (v.format !== 'UVF') {
+    return false;
+  } else if (typeof v.uvfMetadataFile !== 'string') {
+    throw new Error('UVF vault lacks its metadata file.');
+  } else {
+    return true;
+  }
 }
 
 export type DeviceDto = {

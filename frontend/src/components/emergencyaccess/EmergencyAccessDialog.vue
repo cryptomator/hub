@@ -170,7 +170,7 @@ import { base64 } from '@scure/base';
 import * as R from 'remeda';
 import { computed, reactive, ref, Ref, toRaw, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import backend, { AccessGrant, ActivatedUser, AuthorityDto, didCompleteSetup, GroupDto, MemberDto, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
+import backend, { AccessGrant, ActivatedUser, AuthorityDto, didCompleteSetup, GroupDto, isUvfVault, MemberDto, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
 import { AccessTokenProducing, asPublicKey, UserKeys } from '../../common/crypto';
 import { EmergencyAccess } from '../../common/emergencyaccess';
 import { ECDSA_P384, JWT, JWTHeader } from '../../common/jwt';
@@ -851,7 +851,7 @@ async function completeRecovery() {
       emit('updated');
       showSuccess.value = true;
     } else if (process.type === 'CHANGE_PERMISSIONS') {
-      const vaultKeys: AccessTokenProducing = props.vault.uvfMetadataFile
+      const vaultKeys: AccessTokenProducing = isUvfVault(props.vault)
         ? await UniversalVaultFormat.recover(props.vault.uvfMetadataFile, recoveredKey)
         : await VaultFormat8.recover(recoveredKey);
 
