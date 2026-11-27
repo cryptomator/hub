@@ -90,6 +90,7 @@ describe('UVF', () => {
       expect(orig.seeds.get(orig.initialSeedId)!.length).to.eq(32);
       expect(orig.initialSeedId).to.eq(orig.latestSeedId);
       expect(orig.kdfSalt.length).to.eq(32);
+      expect(orig.payload().nameShorteningThreshold).to.eq(220);
     });
 
     describe('createFromJson()', () => {
@@ -113,6 +114,25 @@ describe('UVF', () => {
         expect(parsed.latestSeedId).to.eq(SPEC_LATEST_SEED_ID);
         expect(parsed.payload().seeds).to.deep.eq(SPEC_PAYLOAD.seeds);
         expect(parsed.payload().latestSeed).to.eq('q8ZMqw');
+      });
+
+      it('round-trips the spec example, including the fields it does not interpret', async () => {
+        const parsed = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
+
+        expect(JSON.parse(JSON.stringify(parsed.payload()))).to.eql(SPEC_PAYLOAD);
+        expect(parsed.payload()['org.example.customfield']).to.eq(42);
+        expect(parsed.nameShorteningThreshold).to.be.undefined;
+      });
+
+      it.each([-1, 46, 220])('accepts nameShorteningThreshold %s', async (threshold) => {
+        const parsed = await VaultMetadata.createFromJson(withField('nameShorteningThreshold', threshold));
+
+        expect(parsed.nameShorteningThreshold).to.eq(threshold);
+        expect(parsed.payload().nameShorteningThreshold).to.eq(threshold);
+      });
+
+      it.each([0, 45, -2, 220.5, '220', null])('rejects nameShorteningThreshold %s', async (threshold) => {
+        await expect(VaultMetadata.createFromJson(withField('nameShorteningThreshold', threshold))).rejects.toThrow(/Invalid nameShorteningThreshold/);
       });
 
       it('rejects seed IDs that are not derived from their seed', async () => {
@@ -306,6 +326,38 @@ describe('UVF', () => {
         expect(decrypted.payload().fileFormat).to.eq('AES-256-GCM-32k');
         expect(decrypted.payload().nameFormat).to.eq('AES-SIV-512-B64URL');
         expect(decrypted.payload().kdf).to.eq('HKDF-SHA512');
+      });
+
+      it('encrypt() carries over what it does not interpret', async () => {
+        const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} };
+        const memberKey = await MemberKey.create();
+        const recoveryKey = await RecoveryKey.create();
+        const recipients = [Recipient.a256kw('org.cryptomator.hub.memberkey', memberKey.key), Recipient.ecdhEs('org.cryptomator.recoverykey', recoveryKey.publicKey)] as const;
+        // a file as another application might have written it:
+        const foreignPayload = {
+          ...SPEC_PAYLOAD,
+          nameShorteningThreshold: 100,
+          recipientDetails: {
+            'org.cryptomator.hub.memberkey': { alg: 'A256KW', 'com.example.note': 'vendor-specific member' },
+            'org.cryptomator.recoverykey': { alg: 'ECDH-ES+A256KW', jwk: await recoveryKey.publicJwk() }
+          }
+        };
+        const foreignHeader: JWEHeader = { cty: 'json', crit: ['uvf.spec.version'], 'uvf.spec.version': 1, 'com.example.customparam': 42, 'org.cryptomator.hub.canonical': 'https://old.example.com/api/vaults/123/uvf/vault.uvf' };
+        const foreignFile = JSON.stringify(await JWE.build(foreignPayload, foreignHeader).withRecipients(...recipients).toJson());
+        const metadata = await VaultMetadata.decryptWithMemberKey(foreignFile, memberKey);
+
+        const rewritten = await metadata.encrypt('https://example.com/api', dto, memberKey, recoveryKey);
+
+        expect(JSON.parse(UTF8.decode(base64urlnopad.decode((JSON.parse(rewritten) as JsonJWE).protected)))).to.eql({
+          'com.example.customparam': 42,
+          cty: 'json',
+          crit: ['uvf.spec.version'],
+          'uvf.spec.version': 1,
+          'org.cryptomator.hub.canonical': 'https://example.com/api/vaults/123/uvf/vault.uvf',
+          enc: 'A256GCM'
+        });
+        const reread = await VaultMetadata.decryptWithMemberKey(rewritten, memberKey);
+        expect(JSON.parse(JSON.stringify(reread.payload()))).to.eql(foreignPayload);
       });
     });
   });

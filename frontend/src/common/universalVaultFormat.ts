@@ -25,8 +25,11 @@ export type MetadataPayload = {
   latestSeed: string;
   kdf: 'HKDF-SHA512';
   kdfSalt: string;
+  /** threshold in bytes above which file names get shortened; shortening is disabled if `-1` or absent */
+  nameShorteningThreshold?: number;
   recipientDetails: Record<string, RecipientDetails>;
   'org.cryptomator.automaticAccessGrant': VaultMetadataJWEAutomaticAccessGrantDto;
+  [customField: string]: unknown;
 };
 
 /**
@@ -314,7 +317,11 @@ export class VaultMetadata {
     readonly latestSeedId: number,
     readonly kdfSalt: Uint8Array<ArrayBuffer>,
     /** the recipients the file was encrypted for when it was read; empty for a new vault, replaced when {@link encrypt encrypting} */
-    readonly recipientDetails: Record<string, RecipientDetails>) {
+    readonly recipientDetails: Record<string, RecipientDetails>,
+    /** threshold in bytes above which file names get shortened; shortening is disabled if `-1` or `undefined` */
+    readonly nameShorteningThreshold: number | undefined,
+    // what this implementation does not interpret but has to carry over when writing the file: unknown payload fields and unknown protected header parameters
+    private readonly preserved: { payload: Record<string, unknown>, protectedHeader: JWEHeader }) {
     if (!seeds.has(initialSeedId)) {
       throw new Error('Initial seed is missing');
     }
@@ -336,7 +343,7 @@ export class VaultMetadata {
     const initialSeedNo = await computeSeedId(initialSeedValue, kdfSalt);
     const seeds: Map<number, Uint8Array<ArrayBuffer>> = new Map<number, Uint8Array<ArrayBuffer>>();
     seeds.set(initialSeedNo, initialSeedValue);
-    return new VaultMetadata(automaticAccessGrant, seeds, initialSeedNo, initialSeedNo, kdfSalt, {});
+    return new VaultMetadata(automaticAccessGrant, seeds, initialSeedNo, initialSeedNo, kdfSalt, {}, RECOMMENDED_NAME_SHORTENING_THRESHOLD, { payload: {}, protectedHeader: {} });
   }
 
   public get initialSeed(): Uint8Array<ArrayBuffer> {
@@ -382,7 +389,7 @@ export class VaultMetadata {
     const jwe = JWE.parseJson(json);
     validateProtectedHeader(jwe.header);
     const payload: MetadataPayload = await jwe.decrypt(recipient, [SPEC_VERSION_HEADER]);
-    const metadata = await VaultMetadata.createFromJson(payload);
+    const metadata = await VaultMetadata.createFromJson(payload, jwe.header);
     validateRecipients(jwe.recipientHeaders, metadata.recipientDetails);
     return metadata;
   }
@@ -390,11 +397,12 @@ export class VaultMetadata {
   /**
    * Parses the decrypted payload of a `vault.uvf` file.
    * @param payload the decrypted JWE payload
+   * @param protectedHeader the validated protected header of the file, whose parameters will be carried over when {@link encrypt encrypting}
    * @returns vault metadata
    * @throws UnsupportedVaultFormatError if `fileFormat`, `nameFormat` or `kdf` are not supported by this implementation or the payload lacks `recipientDetails`
    * @throws Error if the payload is malformed or a seed ID is not derived from its seed
    */
-  public static async createFromJson(payload: MetadataPayload): Promise<VaultMetadata> {
+  public static async createFromJson(payload: MetadataPayload, protectedHeader: JWEHeader = {}): Promise<VaultMetadata> {
     // the spec requires implementations to halt on formats not defined in the spec version denoted by `uvf.spec.version`
     if (payload.fileFormat !== 'AES-256-GCM-32k') {
       throw new UnsupportedVaultFormatError(`Unsupported fileFormat: ${JSON.stringify(payload.fileFormat)}`);
@@ -409,21 +417,7 @@ export class VaultMetadata {
     if (kdfSalt.length !== 32) {
       throw new Error('Malformed kdfSalt');
     }
-    if (!isJsonObject(payload.seeds) || Object.keys(payload.seeds).length === 0) {
-      throw new Error('No seeds');
-    }
-    const seeds = new Map<number, Uint8Array<ArrayBuffer>>();
-    for (const key in payload.seeds) {
-      const num = parseSeedId(key);
-      const value = base64urlnopad.decode(payload.seeds[key]) as Uint8Array<ArrayBuffer>;
-      if (value.length !== 32) {
-        throw new Error(`Malformed seed: ${key}`);
-      }
-      if (await computeSeedId(value, kdfSalt) !== num) {
-        throw new Error(`Seed ID does not match its seed: ${key}`);
-      }
-      seeds.set(num, value);
-    }
+    const seeds = await parseSeeds(payload.seeds, kdfSalt);
     const initialSeedId = parseSeedId(payload['initialSeed']);
     const latestSeedId = parseSeedId(payload['latestSeed']);
     return new VaultMetadata(
@@ -432,7 +426,12 @@ export class VaultMetadata {
       initialSeedId,
       latestSeedId,
       kdfSalt,
-      parseRecipientDetails(payload.recipientDetails)
+      parseRecipientDetails(payload.recipientDetails),
+      parseNameShorteningThreshold(payload.nameShorteningThreshold),
+      {
+        payload: Object.fromEntries(Object.entries(payload).filter(([field]) => !INTERPRETED_PAYLOAD_FIELDS.has(field))),
+        protectedHeader: Object.fromEntries(Object.entries(protectedHeader).filter(([param]) => !MANAGED_HEADER_PARAMS.has(param)))
+      }
     );
   }
 
@@ -446,18 +445,19 @@ export class VaultMetadata {
    */
   public async encrypt(apiURL: string, vault: VaultDto, memberKey: MemberKey, recoveryKey: RecoveryKey): Promise<string> {
     const apiBase = apiURL.endsWith('/') ? apiURL.slice(0, -1) : apiURL; // tolerate both `.../api` and `.../api/`
-    // see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault%20metadata#jose-header
+    // see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#jose-header
     const protectedHeader: JWEHeader = {
+      ...this.preserved.protectedHeader, // parameters of the file this was read from, e.g. vendor-specific ones of other applications
       // enc: 'A256GCM', // will be set by JWE.build()
       cty: 'json',
       crit: [SPEC_VERSION_HEADER],
       [SPEC_VERSION_HEADER]: SPEC_VERSION,
-      'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf` // single source of truth for this vault
+      [CANONICAL_HEADER]: `${apiBase}/vaults/${vault.id}/uvf/vault.uvf` // single source of truth for this vault
     };
-    // commit to the recipients this file is encrypted for, so that readers can tell tampered recipient headers:
+    // commit to the recipients this file is encrypted for, so that readers can tell tampered recipient headers (keeping vendor-specific members of these recipients):
     const recipientDetails: Record<string, RecipientDetails> = {
-      [MEMBER_KEY_KID]: { alg: EXPECTED_ALGS[MEMBER_KEY_KID] },
-      [RECOVERY_KEY_KID]: { alg: EXPECTED_ALGS[RECOVERY_KEY_KID], jwk: await recoveryKey.publicJwk() }
+      [MEMBER_KEY_KID]: { ...this.recipientDetails[MEMBER_KEY_KID], alg: EXPECTED_ALGS[MEMBER_KEY_KID] },
+      [RECOVERY_KEY_KID]: { ...this.recipientDetails[RECOVERY_KEY_KID], alg: EXPECTED_ALGS[RECOVERY_KEY_KID], jwk: await recoveryKey.publicJwk() }
     };
     const payload: MetadataPayload = { ...this.payload(), recipientDetails: recipientDetails };
     const json = await JWE.build(payload, protectedHeader).withRecipients(Recipient.a256kw(MEMBER_KEY_KID, memberKey.key), Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.publicKey)).toJson();
@@ -478,8 +478,10 @@ export class VaultMetadata {
       latestSeed: stringifySeedId(this.latestSeedId),
       kdf: 'HKDF-SHA512',
       kdfSalt: base64urlnopad.encode(this.kdfSalt),
+      ...(this.nameShorteningThreshold !== undefined && { nameShorteningThreshold: this.nameShorteningThreshold }),
       recipientDetails: this.recipientDetails,
-      'org.cryptomator.automaticAccessGrant': this.automaticAccessGrant
+      'org.cryptomator.automaticAccessGrant': this.automaticAccessGrant,
+      ...this.preserved.payload
     };
   }
 
@@ -487,6 +489,49 @@ export class VaultMetadata {
 
 const SPEC_VERSION_HEADER = 'uvf.spec.version';
 const SPEC_VERSION = 1;
+const CANONICAL_HEADER = 'org.cryptomator.hub.canonical';
+
+// protected header parameters set on every encryption; all others are carried over from the file that was read
+const MANAGED_HEADER_PARAMS: ReadonlySet<string> = new Set(['enc', 'cty', 'crit', SPEC_VERSION_HEADER, CANONICAL_HEADER]);
+
+// payload fields this implementation interprets; all others are carried over from the file that was read
+const INTERPRETED_PAYLOAD_FIELDS: ReadonlySet<string> = new Set(['fileFormat', 'nameFormat', 'seeds', 'initialSeed', 'latestSeed', 'kdf', 'kdfSalt', 'nameShorteningThreshold', 'recipientDetails', 'org.cryptomator.automaticAccessGrant']);
+
+// Threshold recommended by the specification. Hub itself only ever writes the root directory, whose path components are far shorter than any valid threshold.
+const RECOMMENDED_NAME_SHORTENING_THRESHOLD = 220;
+const MIN_NAME_SHORTENING_THRESHOLD = 46; // the length of a shortened name
+const NAME_SHORTENING_DISABLED = -1;
+
+// see https://github.com/encryption-alliance/unified-vault-format/tree/develop/file-name-shortening#parameters
+function parseNameShorteningThreshold(json: unknown): number | undefined {
+  if (json === undefined) {
+    return undefined;
+  }
+  if (typeof json !== 'number' || !Number.isInteger(json) || (json !== NAME_SHORTENING_DISABLED && json < MIN_NAME_SHORTENING_THRESHOLD)) {
+    throw new Error(`Invalid nameShorteningThreshold: ${JSON.stringify(json)}`);
+  }
+  return json;
+}
+
+// decodes the payload's `seeds` and verifies that every ID is derived from its seed
+async function parseSeeds(json: unknown, kdfSalt: Uint8Array<ArrayBuffer>): Promise<Map<number, Uint8Array<ArrayBuffer>>> {
+  if (!isJsonObject(json) || Object.keys(json).length === 0) {
+    throw new Error('No seeds');
+  }
+  const seeds = new Map<number, Uint8Array<ArrayBuffer>>();
+  for (const [key, encodedSeed] of Object.entries(json)) {
+    const num = parseSeedId(key);
+    const value = base64urlnopad.decode(encodedSeed as string) as Uint8Array<ArrayBuffer>;
+    if (value.length !== 32) {
+      throw new Error(`Malformed seed: ${key}`);
+    }
+    if (await computeSeedId(value, kdfSalt) !== num) {
+      throw new Error(`Seed ID does not match its seed: ${key}`);
+    }
+    seeds.set(num, value);
+  }
+  return seeds;
+}
 
 /**
  * Validates the protected header of a `vault.uvf` file. Parameters other than the ones defined by the specification, e.g. vendor-specific ones, are ignored.
