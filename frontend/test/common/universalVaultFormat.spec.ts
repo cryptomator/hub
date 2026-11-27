@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { VaultDto } from '../../src/common/backend';
 import { UnwrapKeyError, UserKeys } from '../../src/common/crypto';
 import { JWEHeader, JsonJWE } from '../../src/common/jwe';
-import { MemberKey, MetadataPayload, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, validateRecipients } from '../../src/common/universalVaultFormat';
+import { MemberKey, MetadataPayload, RecipientDetails, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata, validateProtectedHeader, validateRecipients } from '../../src/common/universalVaultFormat';
 import { UTF8 } from '../../src/common/util';
 
 // example payload from the UVF specification (vault-metadata/README.md); seed IDs are the first four bytes of kdf(seed, 32, "seedDigest")
@@ -177,6 +177,23 @@ describe('UVF', () => {
         await expect(VaultMetadata.createFromJson(withField('latestSeed', 'AAAAAA'))).rejects.toThrow('Latest seed is missing');
       });
 
+      it('rejects a payload without seeds', async () => {
+        await expect(VaultMetadata.createFromJson(withField('seeds', {}))).rejects.toThrow('No seeds');
+        await expect(VaultMetadata.createFromJson(withField('seeds', undefined))).rejects.toThrow('No seeds');
+      });
+
+      it('rejects non-canonical base64url', async () => {
+        const base64urlAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+        // the last character of a canonical encoding has zero padding bits, which its successor in the alphabet has not:
+        const withNonZeroPaddingBits = (canonical: string) => canonical.slice(0, -1) + base64urlAlphabet[base64urlAlphabet.indexOf(canonical.at(-1)!) + 1];
+        const [seedId, seed] = Object.entries(valid.seeds)[0];
+
+        await expect(VaultMetadata.createFromJson(withField('seeds', { [seedId]: withNonZeroPaddingBits(seed) }))).rejects.toThrow(/Non-zero padding/);
+        await expect(VaultMetadata.createFromJson(withField('seeds', { [seedId]: seed + '=' }))).rejects.toThrow();
+        await expect(VaultMetadata.createFromJson(withField('seeds', { [withNonZeroPaddingBits(seedId)]: seed }))).rejects.toThrow(/Non-zero padding/);
+        await expect(VaultMetadata.createFromJson(withField('kdfSalt', withNonZeroPaddingBits(valid.kdfSalt)))).rejects.toThrow(/Non-zero padding/);
+      });
+
       it('rejects a payload without recipientDetails as a pre-release draft', async () => {
         const legacy = VaultMetadata.createFromJson(withField('recipientDetails', undefined));
 
@@ -190,6 +207,35 @@ describe('UVF', () => {
         await expect(VaultMetadata.createFromJson(withField('recipientDetails', []))).rejects.toThrow('Malformed recipientDetails');
         await expect(VaultMetadata.createFromJson(withField('recipientDetails', { 'com.example.key': { jwk: {} } }))).rejects.toThrow('Malformed recipientDetails: com.example.key');
         await expect(VaultMetadata.createFromJson(withField('recipientDetails', { 'com.example.key': { alg: 'ECDH-ES+A256KW', jwk: 'x' } }))).rejects.toThrow('Malformed recipientDetails: com.example.key');
+      });
+    });
+
+    describe('validateProtectedHeader()', () => {
+      // the protected header of the spec example
+      const specHeader: JWEHeader = JSON.parse(UTF8.decode(base64urlnopad.decode('eyJlbmMiOiJBMjU2R0NNIiwiY3R5IjoianNvbiIsImNyaXQiOlsidXZmLnNwZWMudmVyc2lvbiJdLCJ1dmYuc3BlYy52ZXJzaW9uIjoxfQ')));
+
+      it('accepts the protected header of the spec example', () => {
+        expect(() => validateProtectedHeader(specHeader)).to.not.throw();
+      });
+
+      it('ignores vendor-specific parameters', () => {
+        expect(() => validateProtectedHeader({ ...specHeader, 'com.example.customparam': 42 })).to.not.throw();
+      });
+
+      it('rejects another spec version as unsupported vault format', () => {
+        expect(() => validateProtectedHeader({ ...specHeader, 'uvf.spec.version': 2 })).to.throw(UnsupportedVaultFormatError, 'Unsupported UVF spec version: 2');
+      });
+
+      it.each<[string, JWEHeader, RegExp]>([
+        ['a missing crit', { ...specHeader, crit: undefined }, /Unsupported critical header parameters/],
+        ['a further critical parameter', { ...specHeader, crit: ['uvf.spec.version', 'com.example.customparam'], 'com.example.customparam': 42 }, /Unsupported critical header parameters/],
+        ['another content encryption algorithm', { ...specHeader, enc: 'A128GCM' }, /Unsupported enc: "A128GCM"/],
+        ['a missing content type', { ...specHeader, cty: undefined }, /Unsupported cty/],
+        ['compression', { ...specHeader, zip: 'DEF' }, /Compression is not allowed/],
+        ['alg in the protected header', { ...specHeader, alg: 'A256KW' }, /alg and kid must be per-recipient header parameters/],
+        ['kid in the protected header', { ...specHeader, kid: 'org.cryptomator.hub.memberkey' }, /alg and kid must be per-recipient header parameters/]
+      ])('rejects %s', (_, header, expectedError) => {
+        expect(() => validateProtectedHeader(header)).to.throw(expectedError);
       });
     });
 
@@ -385,6 +431,14 @@ describe('UVF', () => {
       const otherRecoveryKey = await (await RecoveryKey.create()).createRecoveryKey();
 
       await expect(UniversalVaultFormat.recover(vaultUvfFileContents, otherRecoveryKey)).rejects.toBeInstanceOf(UnwrapKeyError);
+    });
+
+    it('decrypting rejects a file with an invalid protected header before using any key', async () => {
+      const jwe = JSON.parse(vaultUvfFileContents) as JsonJWE;
+      const header = JSON.parse(UTF8.decode(base64urlnopad.decode(jwe.protected)));
+      jwe.protected = base64urlnopad.encode(UTF8.encode(JSON.stringify({ ...header, zip: 'DEF' })));
+
+      await expect(VaultMetadata.decryptWithMemberKey(JSON.stringify(jwe), uvf.memberKey)).rejects.toThrow('Compression is not allowed');
     });
 
     describe('tampered recipient headers', () => {

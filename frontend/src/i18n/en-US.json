@@ -688,6 +688,7 @@
   "vaultDetails.emergencyAccess.fix": "Fix",
   "vaultDetails.error.licenseViolated": "Your Cryptomator Hub license has expired or you exceeded the number of licensed seats. Please inform a Hub administrator to renew or upgrade the license.",
   "vaultDetails.error.reactivateFailed": "Your Cryptomator Hub license has exceeded the number of available seats. Reactivating this vault would exceed the limit. Please inform a Hub administrator to upgrade the license.",
+  "vaultDetails.error.unsupportedVaultFormat": "This version of Cryptomator Hub does not support the format of this vault. It may have been created with a pre-release version of the vault format and can not be managed here.",
   "vaultDetails.recoverVault.title": "You have Reset Your Account!",
   "vaultDetails.recoverVault.description": "To regain access to the vault, you must restore your access using the recovery key or another owner must update the access permissions.",
 

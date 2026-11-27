@@ -357,15 +357,12 @@ export class VaultMetadata {
     return VaultMetadata.decrypt(uvfMetadataFile, Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.privateKey));
   }
 
-  // decrypts the `vault.uvf` JWE for the given recipient, enforcing the critical `uvf.spec.version` header and validating the (unauthenticated) recipient headers against the payload
+  // decrypts the `vault.uvf` JWE for the given recipient, validating the protected header and the (unauthenticated) recipient headers against the payload
   private static async decrypt(uvfMetadataFile: string, recipient: Recipient): Promise<VaultMetadata> {
     const json: JsonJWE = JSON.parse(uvfMetadataFile);
     const jwe = JWE.parseJson(json);
-    const specVersion = jwe.header['uvf.spec.version'];
-    if (specVersion !== 1) {
-      throw new Error(`Unsupported UVF spec version: ${JSON.stringify(specVersion)}`);
-    }
-    const payload: MetadataPayload = await jwe.decrypt(recipient, ['uvf.spec.version']);
+    validateProtectedHeader(jwe.header);
+    const payload: MetadataPayload = await jwe.decrypt(recipient, [SPEC_VERSION_HEADER]);
     const metadata = await VaultMetadata.createFromJson(payload);
     validateRecipients(jwe.recipientHeaders, metadata.recipientDetails);
     return metadata;
@@ -392,6 +389,9 @@ export class VaultMetadata {
     const kdfSalt = base64urlnopad.decode(payload['kdfSalt']) as Uint8Array<ArrayBuffer>;
     if (kdfSalt.length !== 32) {
       throw new Error('Malformed kdfSalt');
+    }
+    if (!isJsonObject(payload.seeds) || Object.keys(payload.seeds).length === 0) {
+      throw new Error('No seeds');
     }
     const seeds = new Map<number, Uint8Array<ArrayBuffer>>();
     for (const key in payload.seeds) {
@@ -431,8 +431,8 @@ export class VaultMetadata {
     const protectedHeader: JWEHeader = {
       // enc: 'A256GCM', // will be set by JWE.build()
       cty: 'json',
-      crit: ['uvf.spec.version'],
-      'uvf.spec.version': 1,
+      crit: [SPEC_VERSION_HEADER],
+      [SPEC_VERSION_HEADER]: SPEC_VERSION,
       'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf`, // single source of truth for this vault
       jku: 'jwks.json', // URL relative to org.cryptomator.hub.canonical
     };
@@ -465,6 +465,37 @@ export class VaultMetadata {
     };
   }
 
+}
+
+const SPEC_VERSION_HEADER = 'uvf.spec.version';
+const SPEC_VERSION = 1;
+
+/**
+ * Validates the protected header of a `vault.uvf` file. Parameters other than the ones defined by the specification, e.g. vendor-specific ones, are ignored.
+ * @param header the protected header of the JWE
+ * @throws UnsupportedVaultFormatError if the file was written for another version of the specification
+ * @throws Error if a parameter defined by the specification is missing, has another value than the specified one or must not be present
+ * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#jose-header
+ */
+export function validateProtectedHeader(header: JWEHeader): void {
+  if (header[SPEC_VERSION_HEADER] !== SPEC_VERSION) {
+    throw new UnsupportedVaultFormatError(`Unsupported UVF spec version: ${JSON.stringify(header[SPEC_VERSION_HEADER])}`);
+  }
+  if (JSON.stringify(header.crit) !== JSON.stringify([SPEC_VERSION_HEADER])) {
+    throw new Error(`Unsupported critical header parameters: ${JSON.stringify(header.crit)}`);
+  }
+  if (header.enc !== 'A256GCM') {
+    throw new Error(`Unsupported enc: ${JSON.stringify(header.enc)}`);
+  }
+  if (header.cty !== 'json') {
+    throw new Error(`Unsupported cty: ${JSON.stringify(header.cty)}`);
+  }
+  if ('zip' in header) {
+    throw new Error('Compression is not allowed');
+  }
+  if ('alg' in header || 'kid' in header) {
+    throw new Error('alg and kid must be per-recipient header parameters');
+  }
 }
 
 // the one key management algorithm of each recipient a Hub-managed vault has

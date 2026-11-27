@@ -227,7 +227,7 @@ import { useI18n } from 'vue-i18n';
 import backend, { AuthorityDto, GroupDto, ConflictError, EntitlementsDto, ForbiddenError, LicenseUserInfoDto, MemberDto, NotFoundError, PaymentRequiredError, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../common/backend';
 import licenseEntitlements from '../common/entitlements';
 import { JWT, JWTHeader } from '../common/jwt';
-import { UniversalVaultFormat } from '../common/universalVaultFormat';
+import { UniversalVaultFormat, UnsupportedVaultFormatError } from '../common/universalVaultFormat';
 import userdata from '../common/userdata';
 import { VaultFormat8 } from '../common/vaultFormat8';
 import { unwrapVaultKeys } from '../common/vaultKeys';
@@ -261,7 +261,7 @@ const emit = defineEmits<{
 }>();
 
 const onFetchError = ref<Error>();
-const allowRetryFetch = computed(() => onFetchError.value && !(onFetchError.value instanceof NotFoundError));  //fetch requests either list something, or query from th vault. In the latter, a 404 indicates the vault does not exists anymore.
+const allowRetryFetch = computed(() => onFetchError.value && !(onFetchError.value instanceof NotFoundError) && !(onFetchError.value instanceof UnsupportedVaultFormatError));  //fetch requests either list something, or query from th vault. In the latter, a 404 indicates the vault does not exists anymore. An unsupported vault format does not change by retrying either.
 
 const onUpdateVaultMembershipError = ref< { [id: string]: Error } >({});
 const onAddUserError = ref<Error>();
@@ -399,6 +399,9 @@ async function fetchOwnerData() {
     } else if (error instanceof PaymentRequiredError) {
       //refetch license
       await refreshLicense();
+    } else if (error instanceof UnsupportedVaultFormatError) {
+      console.error('Vault format not supported.', error);
+      onFetchError.value = new UnsupportedVaultFormatError(t('vaultDetails.error.unsupportedVaultFormat'));
     } else {
       console.error('Retrieving ownership failed.', error);
       onFetchError.value = error instanceof Error ? error : new Error('Unknown Error');
