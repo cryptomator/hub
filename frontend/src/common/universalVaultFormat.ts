@@ -1,9 +1,21 @@
 import { base32, base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
 import { VaultDto } from './backend';
-import { AccessTokenPayload, AccessTokenProducing, JsonWebKeySet, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing, getJwkThumbprintStr } from './crypto';
+import { AccessTokenPayload, AccessTokenProducing, JsonWebKeySet, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from './jwe';
 import { CRC32, UTF8, wordEncoder } from './util';
+
+/** Key ID of the member key (`A256KW`) recipient of a `vault.uvf` file. */
+export const MEMBER_KEY_KID = 'org.cryptomator.hub.memberkey';
+
+/** Key ID of the recovery key (`ECDH-ES+A256KW`) recipient of a `vault.uvf` file. */
+export const RECOVERY_KEY_KID = 'org.cryptomator.recoverykey';
+
+/**
+ * KDF context of the key protecting a file header, which depends on the type of the node the encrypted object belongs to.
+ * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/file-content-encryption#general-requirements
+ */
+export type HeaderContext = 'fileHeader' | 'dirHeader' | 'symlinkHeader';
 
 export type MetadataPayload = {
   fileFormat: 'AES-256-GCM-32k';
@@ -214,9 +226,8 @@ export class RecoveryKey {
    */
   public async serializePublicKey(): Promise<string> {
     const jwk = await crypto.subtle.exportKey('jwk', this.publicKey);
-    const thumbprint = await getJwkThumbprintStr(jwk);
     return JSON.stringify({
-      kid: `org.cryptomator.hub.recoverykey.${thumbprint}`,
+      kid: RECOVERY_KEY_KID,
       kty: jwk.kty,
       crv: jwk.crv,
       x: jwk.x,
@@ -273,14 +284,12 @@ export class VaultMetadata {
    * @param automaticAccessGrant Configuration instructing the client how to automatically deal with permission requests
    * @returns new vault
    */
-  public static create(automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto): VaultMetadata {
-    const initialSeedId = new Uint8Array(4);
+  public static async create(automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto): Promise<VaultMetadata> {
     const initialSeedValue = new Uint8Array(32);
     const kdfSalt = new Uint8Array(32);
-    crypto.getRandomValues(initialSeedId);
     crypto.getRandomValues(initialSeedValue);
     crypto.getRandomValues(kdfSalt);
-    const initialSeedNo = new DataView(initialSeedId.buffer).getUint32(0, false);
+    const initialSeedNo = await computeSeedId(initialSeedValue, kdfSalt);
     const seeds: Map<number, Uint8Array<ArrayBuffer>> = new Map<number, Uint8Array<ArrayBuffer>>();
     seeds.set(initialSeedNo, initialSeedValue);
     return new VaultMetadata(automaticAccessGrant, seeds, initialSeedNo, initialSeedNo, kdfSalt);
@@ -307,7 +316,7 @@ export class VaultMetadata {
    * @returns Decrypted vault metadata
    */
   public static async decryptWithMemberKey(uvfMetadataFile: string, memberKey: MemberKey): Promise<VaultMetadata> {
-    return VaultMetadata.decrypt(uvfMetadataFile, Recipient.a256kw('org.cryptomator.hub.memberkey', memberKey.key));
+    return VaultMetadata.decrypt(uvfMetadataFile, Recipient.a256kw(MEMBER_KEY_KID, memberKey.key));
   }
 
   /**
@@ -320,8 +329,7 @@ export class VaultMetadata {
     if (!recoveryKey.privateKey) {
       throw new Error('Recovery key does not have a private key');
     }
-    const recoveryKeyID = `org.cryptomator.hub.recoverykey.${await getJwkThumbprintStr(recoveryKey.publicKey)}`;
-    return VaultMetadata.decrypt(uvfMetadataFile, Recipient.ecdhEs(recoveryKeyID, recoveryKey.privateKey));
+    return VaultMetadata.decrypt(uvfMetadataFile, Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.privateKey));
   }
 
   // decrypts the `vault.uvf` JWE for the given recipient, enforcing the critical `uvf.spec.version` header
@@ -341,9 +349,9 @@ export class VaultMetadata {
    * @param payload the decrypted JWE payload
    * @returns vault metadata
    * @throws UnsupportedVaultFormatError if `fileFormat`, `nameFormat` or `kdf` are not supported by this implementation
-   * @throws Error if the payload is malformed
+   * @throws Error if the payload is malformed or a seed ID is not derived from its seed
    */
-  public static createFromJson(payload: MetadataPayload): VaultMetadata {
+  public static async createFromJson(payload: MetadataPayload): Promise<VaultMetadata> {
     // the spec requires implementations to halt on formats not defined in the spec version denoted by `uvf.spec.version`
     if (payload.fileFormat !== 'AES-256-GCM-32k') {
       throw new UnsupportedVaultFormatError(`Unsupported fileFormat: ${JSON.stringify(payload.fileFormat)}`);
@@ -354,6 +362,10 @@ export class VaultMetadata {
     if (payload.kdf !== 'HKDF-SHA512') {
       throw new UnsupportedVaultFormatError(`Unsupported kdf: ${JSON.stringify(payload.kdf)}`);
     }
+    const kdfSalt = base64urlnopad.decode(payload['kdfSalt']) as Uint8Array<ArrayBuffer>;
+    if (kdfSalt.length !== 32) {
+      throw new Error('Malformed kdfSalt');
+    }
     const seeds = new Map<number, Uint8Array<ArrayBuffer>>();
     for (const key in payload.seeds) {
       const num = parseSeedId(key);
@@ -361,14 +373,13 @@ export class VaultMetadata {
       if (value.length !== 32) {
         throw new Error(`Malformed seed: ${key}`);
       }
+      if (await computeSeedId(value, kdfSalt) !== num) {
+        throw new Error(`Seed ID does not match its seed: ${key}`);
+      }
       seeds.set(num, value);
     }
     const initialSeedId = parseSeedId(payload['initialSeed']);
     const latestSeedId = parseSeedId(payload['latestSeed']);
-    const kdfSalt = base64urlnopad.decode(payload['kdfSalt']) as Uint8Array<ArrayBuffer>;
-    if (kdfSalt.length !== 32) {
-      throw new Error('Malformed kdfSalt');
-    }
     return new VaultMetadata(
       payload['org.cryptomator.automaticAccessGrant'],
       seeds,
@@ -387,7 +398,6 @@ export class VaultMetadata {
    * @returns `vault.uvf` file contents
    */
   public async encrypt(apiURL: string, vault: VaultDto, memberKey: MemberKey, recoveryKey: RecoveryKey): Promise<string> {
-    const recoveryKeyID = `org.cryptomator.hub.recoverykey.${await getJwkThumbprintStr(recoveryKey.publicKey)}`;
     const apiBase = apiURL.endsWith('/') ? apiURL.slice(0, -1) : apiURL; // tolerate both `.../api` and `.../api/`
     // see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault%20metadata#jose-header
     const protectedHeader: JWEHeader = {
@@ -398,7 +408,7 @@ export class VaultMetadata {
       'org.cryptomator.hub.canonical': `${apiBase}/vaults/${vault.id}/uvf/vault.uvf`, // single source of truth for this vault
       jku: 'jwks.json', // URL relative to org.cryptomator.hub.canonical
     };
-    const json = await JWE.build(this.payload(), protectedHeader).withRecipients(Recipient.a256kw('org.cryptomator.hub.memberkey', memberKey.key), Recipient.ecdhEs(recoveryKeyID, recoveryKey.publicKey)).toJson();
+    const json = await JWE.build(this.payload(), protectedHeader).withRecipients(Recipient.a256kw(MEMBER_KEY_KID, memberKey.key), Recipient.ecdhEs(RECOVERY_KEY_KID, recoveryKey.publicKey)).toJson();
     return JSON.stringify(json);
   }
 
@@ -432,7 +442,7 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   private constructor(readonly metadata: VaultMetadata, readonly memberKey: MemberKey, readonly recoveryKey: RecoveryKey) { }
 
   public static async create(automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto): Promise<UniversalVaultFormat> {
-    const metadata = VaultMetadata.create(automaticAccessGrant);
+    const metadata = await VaultMetadata.create(automaticAccessGrant);
     const memberKey = await MemberKey.create();
     const recoveryKey = await RecoveryKey.create();
     return new UniversalVaultFormat(metadata, memberKey, recoveryKey);
@@ -489,11 +499,8 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
 
   private static async getRecoveryPublicKeyFromJwks(jwks: JsonWebKeySet): Promise<CryptoKey> {
     for (const key of jwks.keys) {
-      if (key.kid?.startsWith('org.cryptomator.hub.recoverykey.')) {
-        const thumbprint = await getJwkThumbprintStr(key as JsonWebKey);
-        if (key.kid === `org.cryptomator.hub.recoverykey.${thumbprint}`) {
-          return await crypto.subtle.importKey('jwk', key as JsonWebKey, RecoveryKey.KEY_DESIGNATION, true, []);
-        }
+      if (key.kid === RECOVERY_KEY_KID) {
+        return await crypto.subtle.importKey('jwk', key as JsonWebKey, RecoveryKey.KEY_DESIGNATION, true, []);
       }
     }
     throw new Error('Recovery key not found in JWKS');
@@ -522,7 +529,14 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
     return base32.encode(new Uint8Array(rootDirHash).slice(0, 20));
   }
 
-  public async encryptFile(content: Uint8Array<ArrayBuffer>, seedId: number): Promise<Uint8Array> {
+  /**
+   * Encrypts a single-block file.
+   * @param content the cleartext, which must fit into a single block
+   * @param seedId ID of the seed to derive the header key from
+   * @param headerContext KDF context matching the type of the node this file belongs to
+   * @returns the encrypted file (header and body)
+   */
+  public async encryptFile(content: Uint8Array<ArrayBuffer>, seedId: number, headerContext: HeaderContext): Promise<Uint8Array> {
     const seed = this.metadata.seeds.get(seedId);
     if (!seed) {
       throw new Error('Seed not found');
@@ -540,7 +554,7 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
 
     // format-specific header:
     const headerKeySeed = await crypto.subtle.importKey('raw', seed, { name: 'HKDF' }, false, ['deriveKey']);
-    const headerKey = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: this.metadata.kdfSalt, info: UTF8.encode('fileHeader') }, headerKeySeed, { name: 'AES-GCM', length: 256 }, false, ['wrapKey']);
+    const headerKey = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: this.metadata.kdfSalt, info: UTF8.encode(headerContext) }, headerKeySeed, { name: 'AES-GCM', length: 256 }, false, ['wrapKey']);
     const headerNonce = new Uint8Array(12);
     crypto.getRandomValues(headerNonce);
     const encryptedFileKeyAndTag = await crypto.subtle.wrapKey('raw', fileKey, headerKey, { name: 'AES-GCM', iv: headerNonce, additionalData: generalHeader });
@@ -562,7 +576,7 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   public async exportTemplate(apiURL: string, vault: VaultDto): Promise<Blob> {
     const rootDirId = await this.computeRootDirId();
     const rootDirHash = await this.computeRootDirIdHash(rootDirId);
-    const dirFile = await this.encryptFile(rootDirId, this.metadata.initialSeedId);
+    const dirFile = await this.encryptFile(rootDirId, this.metadata.initialSeedId, 'dirHeader');
     const zip = new JSZip();
     zip.file('vault.uvf', this.createMetadataFile(apiURL, vault));
     const rootDir = zip.folder('d')?.folder(rootDirHash.substring(0, 2))?.folder(rootDirHash.substring(2));
@@ -579,6 +593,19 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
     return OtherVaultMember.withPublicKey(userPublicKey).createAccessToken(payload);
   }
 
+}
+
+/**
+ * Derives the ID of a seed, which is the first four bytes of its digest `kdf(seed, 32, "seedDigest")`.
+ * @param seed the 32 byte seed
+ * @param kdfSalt the vault's KDF salt
+ * @returns the seed ID as a 32 bit big endian number
+ * @see https://github.com/encryption-alliance/unified-vault-format/tree/develop/vault-metadata#seed-ids
+ */
+async function computeSeedId(seed: Uint8Array<ArrayBuffer>, kdfSalt: Uint8Array<ArrayBuffer>): Promise<number> {
+  const key = await crypto.subtle.importKey('raw', seed, { name: 'HKDF' }, false, ['deriveBits']);
+  const digest = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-512', salt: kdfSalt, info: UTF8.encode('seedDigest') }, key, 256);
+  return new DataView(digest).getUint32(0, false);
 }
 
 /**

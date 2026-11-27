@@ -1,9 +1,28 @@
 import { base64, base64urlnopad } from '@scure/base';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { VaultDto } from '../../src/common/backend';
-import { UserKeys } from '../../src/common/crypto';
+import { UnwrapKeyError, UserKeys } from '../../src/common/crypto';
 import { JsonJWE } from '../../src/common/jwe';
 import { MemberKey, MetadataPayload, RecoveryKey, UniversalVaultFormat, UnsupportedVaultFormatError, VaultMetadata } from '../../src/common/universalVaultFormat';
+import { UTF8 } from '../../src/common/util';
+
+// example payload from the UVF specification (vault-metadata/README.md); seed IDs are the first four bytes of kdf(seed, 32, "seedDigest")
+const SPEC_PAYLOAD = {
+  fileFormat: 'AES-256-GCM-32k',
+  nameFormat: 'AES-SIV-512-B64URL',
+  seeds: {
+    DU3kfQ: 'ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs',
+    YuRlmw: 'PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0',
+    q8ZMqw: 'Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y'
+  },
+  initialSeed: 'DU3kfQ',
+  latestSeed: 'q8ZMqw',
+  kdf: 'HKDF-SHA512',
+  kdfSalt: 'NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8',
+  'org.example.customfield': 42
+} as unknown as MetadataPayload;
+const SPEC_INITIAL_SEED_ID = 0x0D4DE47D; // DU3kfQ
+const SPEC_LATEST_SEED_ID = 0xABC64CAB; // q8ZMqw
 
 // key coordinates from MDN examples:
 const alicePublic: JsonWebKey = {
@@ -55,7 +74,7 @@ describe('UVF', () => {
 
   describe('VaultMetadata', () => {
     it('create()', async () => {
-      const orig = VaultMetadata.create({ enabled: true, trustThreshold: 1 });
+      const orig = await VaultMetadata.create({ enabled: true, trustThreshold: 1 });
       expect(orig).to.not.be.undefined;
       expect(orig.seeds.get(orig.initialSeedId)).to.not.be.undefined;
       expect(orig.seeds.get(orig.initialSeedId)!.length).to.eq(32);
@@ -64,62 +83,89 @@ describe('UVF', () => {
     });
 
     describe('createFromJson()', () => {
-      const valid = VaultMetadata.create({ enabled: true, trustThreshold: 1 }).payload();
+      let valid: MetadataPayload;
       const withField = (field: string, value: unknown) => ({ ...valid, [field]: value }) as unknown as MetadataPayload;
 
-      it('accepts a valid payload', () => {
-        const parsed = VaultMetadata.createFromJson(valid);
+      beforeAll(async () => {
+        valid = (await VaultMetadata.create({ enabled: true, trustThreshold: 1 })).payload();
+      });
+
+      it('accepts a valid payload', async () => {
+        const parsed = await VaultMetadata.createFromJson(valid);
 
         expect(parsed.payload()).to.deep.eq(valid);
       });
 
-      it('round-trips a seed ID with the most significant bit set', () => {
-        const seed = base64urlnopad.encode(new Uint8Array(32));
-        const payload = { ...valid, seeds: { '_____w': seed }, initialSeed: '_____w', latestSeed: '_____w' };
+      it('accepts the seed IDs of the spec example, including one with the most significant bit set', async () => {
+        const parsed = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
 
-        const parsed = VaultMetadata.createFromJson(payload);
-
-        expect(parsed.initialSeedId).to.eq(0xFFFFFFFF);
-        expect(parsed.payload().seeds).to.deep.eq({ '_____w': seed });
-        expect(parsed.payload().initialSeed).to.eq('_____w');
+        expect(parsed.initialSeedId).to.eq(SPEC_INITIAL_SEED_ID);
+        expect(parsed.latestSeedId).to.eq(SPEC_LATEST_SEED_ID);
+        expect(parsed.payload().seeds).to.deep.eq(SPEC_PAYLOAD.seeds);
+        expect(parsed.payload().latestSeed).to.eq('q8ZMqw');
       });
 
-      it('rejects unsupported fileFormat', () => {
-        expect(() => VaultMetadata.createFromJson(withField('fileFormat', 'AES-256-GCM-64k'))).to.throw(UnsupportedVaultFormatError, 'Unsupported fileFormat: "AES-256-GCM-64k"');
-        expect(() => VaultMetadata.createFromJson(withField('fileFormat', undefined))).to.throw(UnsupportedVaultFormatError);
+      it('rejects seed IDs that are not derived from their seed', async () => {
+        const seed = Object.values(valid.seeds)[0];
+        const payload = { ...valid, seeds: { AAAAAA: seed }, initialSeed: 'AAAAAA', latestSeed: 'AAAAAA' };
+
+        await expect(VaultMetadata.createFromJson(payload)).rejects.toThrow('Seed ID does not match its seed: AAAAAA');
       });
 
-      it('rejects unsupported nameFormat', () => {
-        expect(() => VaultMetadata.createFromJson(withField('nameFormat', 'AES-SIV-512-B32-CI'))).to.throw(UnsupportedVaultFormatError, 'Unsupported nameFormat: "AES-SIV-512-B32-CI"');
-        expect(() => VaultMetadata.createFromJson(withField('nameFormat', undefined))).to.throw(UnsupportedVaultFormatError);
+      it('rejects unsupported fileFormat', async () => {
+        const unsupported = VaultMetadata.createFromJson(withField('fileFormat', 'AES-256-GCM-64k'));
+        const missing = VaultMetadata.createFromJson(withField('fileFormat', undefined));
+
+        await Promise.all([ // attach all handlers at once, so that none of the rejections is reported as unhandled
+          expect(unsupported).rejects.toBeInstanceOf(UnsupportedVaultFormatError),
+          expect(unsupported).rejects.toThrow('Unsupported fileFormat: "AES-256-GCM-64k"'),
+          expect(missing).rejects.toBeInstanceOf(UnsupportedVaultFormatError)
+        ]);
       });
 
-      it('rejects unsupported kdf', () => {
-        expect(() => VaultMetadata.createFromJson(withField('kdf', 'HKDF-SHA256'))).to.throw(UnsupportedVaultFormatError, 'Unsupported kdf: "HKDF-SHA256"');
-        expect(() => VaultMetadata.createFromJson(withField('kdf', undefined))).to.throw(UnsupportedVaultFormatError);
+      it('rejects unsupported nameFormat', async () => {
+        const unsupported = VaultMetadata.createFromJson(withField('nameFormat', 'AES-SIV-512-B32-CI'));
+        const missing = VaultMetadata.createFromJson(withField('nameFormat', undefined));
+
+        await Promise.all([
+          expect(unsupported).rejects.toBeInstanceOf(UnsupportedVaultFormatError),
+          expect(unsupported).rejects.toThrow('Unsupported nameFormat: "AES-SIV-512-B32-CI"'),
+          expect(missing).rejects.toBeInstanceOf(UnsupportedVaultFormatError)
+        ]);
       });
 
-      it('rejects seeds that are not 32 bytes', () => {
+      it('rejects unsupported kdf', async () => {
+        const unsupported = VaultMetadata.createFromJson(withField('kdf', 'HKDF-SHA256'));
+        const missing = VaultMetadata.createFromJson(withField('kdf', undefined));
+
+        await Promise.all([
+          expect(unsupported).rejects.toBeInstanceOf(UnsupportedVaultFormatError),
+          expect(unsupported).rejects.toThrow('Unsupported kdf: "HKDF-SHA256"'),
+          expect(missing).rejects.toBeInstanceOf(UnsupportedVaultFormatError)
+        ]);
+      });
+
+      it('rejects seeds that are not 32 bytes', async () => {
         const shortSeed = base64urlnopad.encode(new Uint8Array(16));
         const payload = { ...valid, seeds: { ...valid.seeds, 'AAAAAA': shortSeed } };
 
-        expect(() => VaultMetadata.createFromJson(payload)).to.throw('Malformed seed: AAAAAA');
+        await expect(VaultMetadata.createFromJson(payload)).rejects.toThrow('Malformed seed: AAAAAA');
       });
 
-      it('rejects malformed seed IDs', () => {
+      it('rejects malformed seed IDs', async () => {
         const payload = { ...valid, seeds: { ...valid.seeds, 'AAAA': base64urlnopad.encode(new Uint8Array(32)) } };
 
-        expect(() => VaultMetadata.createFromJson(payload)).to.throw('Malformed seed ID');
-        expect(() => VaultMetadata.createFromJson(withField('latestSeed', 'AAAA'))).to.throw('Malformed seed ID');
+        await expect(VaultMetadata.createFromJson(payload)).rejects.toThrow('Malformed seed ID');
+        await expect(VaultMetadata.createFromJson(withField('latestSeed', 'AAAA'))).rejects.toThrow('Malformed seed ID');
       });
 
-      it('rejects kdfSalt that is not 32 bytes', () => {
-        expect(() => VaultMetadata.createFromJson(withField('kdfSalt', base64urlnopad.encode(new Uint8Array(16))))).to.throw('Malformed kdfSalt');
+      it('rejects kdfSalt that is not 32 bytes', async () => {
+        await expect(VaultMetadata.createFromJson(withField('kdfSalt', base64urlnopad.encode(new Uint8Array(16))))).rejects.toThrow('Malformed kdfSalt');
       });
 
-      it('rejects missing initialSeed or latestSeed', () => {
-        expect(() => VaultMetadata.createFromJson(withField('initialSeed', 'AAAAAA'))).to.throw('Initial seed is missing');
-        expect(() => VaultMetadata.createFromJson(withField('latestSeed', 'AAAAAA'))).to.throw('Latest seed is missing');
+      it('rejects missing initialSeed or latestSeed', async () => {
+        await expect(VaultMetadata.createFromJson(withField('initialSeed', 'AAAAAA'))).rejects.toThrow('Initial seed is missing');
+        await expect(VaultMetadata.createFromJson(withField('latestSeed', 'AAAAAA'))).rejects.toThrow('Latest seed is missing');
       });
     });
 
@@ -128,7 +174,7 @@ describe('UVF', () => {
 
       beforeEach(async () => {
         // prepare some test metadata:
-        original = VaultMetadata.create({ enabled: true, trustThreshold: 1 });
+        original = await VaultMetadata.create({ enabled: true, trustThreshold: 1 });
       });
 
       it('decrypt(encrypt(orig)) == orig', async () => {
@@ -175,7 +221,7 @@ describe('UVF', () => {
       const recoveryKey = await RecoveryKey.recover(serialized);
 
       await Promise.all([
-        expect(recoveryKey.serializePublicKey()).resolves.toBe('{"kid":"org.cryptomator.hub.recoverykey.T-LR82IaI1_TGHwcyn1u8vAYakGPz4upg1lPnE0xBZQ","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}'),
+        expect(recoveryKey.serializePublicKey()).resolves.toBe('{"kid":"org.cryptomator.recoverykey","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}'),
         expect(recoveryKey.serializePrivateKey()).resolves.toBe('MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDDCi4K1Ts3DgTz/ufkLX7EGMHjGpJv+WJmFgyzLwwaDFSfLpDw0Kgf3FKK+LAsV8r+hZANiAARLOtFebIjxVYUmDV09Q1sVxz2Nm+NkR8fu6UojVSRcCW13tEZatx8XGrIY9zC7oBCEdRqDc68PMSvS5RA0Pg9cdBNc/kgMZ1iEmEv5YsqOcaNADDSs0bLlXb35pX7Kx5Y=')
       ]);
     });
@@ -215,7 +261,7 @@ describe('UVF', () => {
 
       it('serializePublicKey()', async () => {
         const serialized = await recoveryKey.serializePublicKey();
-        expect(serialized).to.eq('{"kid":"org.cryptomator.hub.recoverykey.T-LR82IaI1_TGHwcyn1u8vAYakGPz4upg1lPnE0xBZQ","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}');
+        expect(serialized).to.eq('{"kid":"org.cryptomator.recoverykey","kty":"EC","crv":"P-384","x":"SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ","y":"hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW"}');
       });
 
       it('createRecoveryKey()', async () => {
@@ -226,7 +272,15 @@ describe('UVF', () => {
   });
 
   describe('UniversalVaultFormat', () => {
-    const vaultUvfFileContents = '{"protected":"eyJjdHkiOiJqc29uIiwiY3JpdCI6WyJ1dmYuc3BlYy52ZXJzaW9uIl0sInV2Zi5zcGVjLnZlcnNpb24iOjEsImNsb3VkLmthdHRhLm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYXBpL3ZhdWx0cy8xMjMvdXZmL3ZhdWx0LnV2ZiIsImprdSI6Imp3a3MuanNvbiIsImVuYyI6IkEyNTZHQ00ifQ","recipients":[{"header":{"kid":"org.cryptomator.hub.memberkey","alg":"A256KW"},"encrypted_key":"SZtfgIF3BHSSxOmBwpYgQ3Fx0m8HUNlh8i-DXJ1SrPV8N4HbpfV71w"},{"header":{"kid":"org.cryptomator.hub.recoverykey.DGbyooUW5QlVWzTaF102-f59uRTX1kdqkQb_CMDq9gM","alg":"ECDH-ES+A256KW","epk":{"key_ops":[],"ext":true,"kty":"EC","x":"GAu7yAb-bpioelnf2rq-gVWLBPvLsp2NBZ7Y7-PncF6nwJ6u7jjWpA36p-4kJM_L","y":"PwENMBSgYKMYkPsfmpERRKLXOFk3kc_4J5FrQRTl8yxOX88S9YsTJ-v4PfeFIPAE","crv":"P-384"},"apu":"","apv":""},"encrypted_key":"jCHJArsVh6cigLlp-85H-19d8a4ChLZ5dpqZPUgVhNYeg7eG8O04Vw"}],"iv":"fWTR97bqlobFHGHe","ciphertext":"5J9HTmPyot0vE_l7XTBCfaLl30UnTLVh-ja7mTez6OO0ylhYsMl2_1CRmACsuzbFrgwfnVzAd3j_73M5rqW6YJprsft1MFcqoJWyQTteLNaI3s7JueQXkpAsAWjvf9JIuYF8ifXfo0zLc2GHsEXwaXb_d3Uwwn128c_gcNrOyh3m-luGJ1osWZtOf3KwPhSoeyKUYsfDb_eezO_bU_19nh9qd4Ds2eID4KlksQTydqz3q5OYVcv7yhX1fqhWBLYVn5V0UVY0glXLZziVA-qYBcOc4Prg6euQ9HZcLrHItjFozWajmJwfQMCM1ZS7zb4dYg3gwmnGsFjKn6J8hS3IgP7kXAtWpPtLXfVJ9EkiHtqr7URZipPuByziYlczQkvj3xT_Bdx2PYhsnj3Mmai0h1x9oIvIviPi05mzmdj_ef87lFyDDUDjx_ZyzC5DoNXX-Qn7YpeNpYuNyg","tag":"7zLMPl3ppUrHufOb6Om-5VrOn8l3UUSxi0mgamyPEjQ"}';
+    const dto: VaultDto = { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} };
+    let uvf: UniversalVaultFormat; // the spec example vault with a random member key and recovery key
+    let vaultUvfFileContents: string;
+
+    beforeAll(async () => {
+      const metadata = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
+      uvf = await UniversalVaultFormat.forTesting(metadata);
+      vaultUvfFileContents = await uvf.createMetadataFile('https://example.com/api/', dto);
+    });
 
     it('create()', async () => {
       const uvf = await UniversalVaultFormat.create({ enabled: true, trustThreshold: 1 });
@@ -237,77 +291,43 @@ describe('UVF', () => {
     });
 
     it('decrypt()', async () => {
-      const dto: VaultDto = {
-        id: '123',
-        name: 'test',
-        archived: false,
-        creationTime: new Date(),
-        requiredEmergencyKeyShares: 0,
-        emergencyKeyShares: {},
-        uvfMetadataFile: '{"protected":"eyJjdHkiOiJqc29uIiwiY3JpdCI6WyJ1dmYuc3BlYy52ZXJzaW9uIl0sInV2Zi5zcGVjLnZlcnNpb24iOjEsImNsb3VkLmthdHRhLm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYXBpL3ZhdWx0cy8xMjMvdXZmL3ZhdWx0LnV2ZiIsImprdSI6Imp3a3MuanNvbiIsImVuYyI6IkEyNTZHQ00ifQ","recipients":[{"header":{"kid":"org.cryptomator.hub.memberkey","alg":"A256KW"},"encrypted_key":"Oi_vY3htg4QrzGNgq7PAPq3HtSnnn1_bAl2pW-uhmzyXR5XJcQbj_g"},{"header":{"kid":"org.cryptomator.hub.recoverykey.J7-F_hjMaygRKdqIoZrbxSqVSRFJ5aF8BXuOCoBBGjw","alg":"ECDH-ES+A256KW","epk":{"key_ops":[],"ext":true,"kty":"EC","x":"HuqGTpqSYTNXddwFiaRBlf5-VGU1ejmM6nv_udlF-KGTqVHUjNBEVhVAInC_XaAn","y":"ujqIpodt3NBTGv-QDILX6-6NdnB-qlXDB6ESkVz1qI2XqlHTpvGt76itucEY4eAJ","crv":"P-384"},"apu":"","apv":""},"encrypted_key":"eS-HK8LKnb5YTNA02lGlkY3FbowbASHQfGei4a5r26alXBwyBFeSzA"}],"iv":"sfHxIQaWIqzCCW-y","ciphertext":"W_j9TpA0go6emGyzbiXc-i6frRHAplAI3O42Nx6bAvRTmkQvn2rOrDmfYZYBAmw69qZP-UMf7lXdrosMiXIt1cSfqcCPacl3PbvNDarij9xX0fKDxSjQm_VCT2AhNMAw2qcQk292CmkJGkpTwCrw8UletV-QCxM5wAHmLoqNmUdAe0Dfxd42VxoDDQ5hcyrtHDSFddT6x4xoBTL_ETJt5JjATrnuGla5NXjR-A_P_LsqClk-LDVuaowBefxZOmQDTgIh4ZKFyeqLfGu5E9y0ay2FzaV1qhHLbRRIuh4FZda_pPjy6uUwBLwTG0PGEUNSwonBn29Oo5hpX4itakKdzxKdAJarvTqSPFLSqjeDsxeGX4DrVSDhHYq5ZWZNA_0B_Cpb1Ob2xVpRDA2XfvoPYRkquJ3711RphoStfHLfTdmbuGq9axIK8xW9lwWjWDVdmAKjihhUZRekFQ","tag":"gY3kidDjJvqiFhD-LDylNMOJhpteOGX9hAcPf294PeA"}',
-        uvfKeySet: '{"keys": [{"kid":"org.cryptomator.hub.recoverykey.J7-F_hjMaygRKdqIoZrbxSqVSRFJ5aF8BXuOCoBBGjw","kty":"EC","crv":"P-384","x":"3ydUf9ZwzYc9RAT2X4nMnJIU2nGbwRbvLj0ve7-C6_i6LaBpy2EbUrfrOBYbEoAN","y":"CQ77rXdI5tg0pyPpTLWzke2l_dMt6k9FquZpilf-_35XlK6weIEdh-ialC-Tw8P0"}]}'
-      };
-      const accessToken = 'eyJlbmMiOiJBMjU2R0NNIiwia2lkIjoib3JnLmNyeXB0b21hdG9yLmh1Yi51c2Vya2V5IiwiYWxnIjoiRUNESC1FUytBMjU2S1ciLCJlcGsiOnsia2V5X29wcyI6W10sImV4dCI6dHJ1ZSwia3R5IjoiRUMiLCJ4Ijoia3VWU3FSSEVYbC1DbzhLRkhQTDRtN1FSWTd6NkMxcHlvRWNFVkw3X0VXY3N6ZDZmSWxyWEFyZ29Fbl9yejU0ZSIsInkiOiJ5RlBUNjN1VWdTVVo0VUxYcUtSWl9LMjBOZy1kZUh3WkFyU29xLU91RTFEcHF2czY3THpGNlAtZXk2Ykl5T0o5IiwiY3J2IjoiUC0zODQifSwiYXB1IjoiIiwiYXB2IjoiIn0.23s1IkwjWpjpzUxr_wZjyXjPwM-D19m0ONQI_naq6bURT2DSHnwe7g.iuH5sI2eL9Qumb_a.TVjVWBOQJAR-9Pu_Ke702hjww9JUZzg9sLyhjAj2o7aYgJtixKw.iQq2B6qQr4ZddqS7-__fhTAF3CteL73IpbJZNBabWLE';
-      const uvf = await UniversalVaultFormat.decrypt(dto, accessToken, alice);
+      const vault: VaultDto = { ...dto, uvfMetadataFile: vaultUvfFileContents, uvfKeySet: `{"keys": [${await uvf.recoveryKey.serializePublicKey()}]}` };
+      const accessToken = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
 
-      expect(uvf).to.not.be.undefined;
-      expect(uvf.metadata).to.not.be.undefined;
-      expect(uvf.metadata.initialSeedId).to.eq(473544690);
-      expect(uvf.metadata.latestSeedId).to.eq(1075513622);
-      expect(base64urlnopad.encode(uvf.metadata.kdfSalt)).to.eq('NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8');
-      expect(base64urlnopad.encode(uvf.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
-      expect(base64urlnopad.encode(uvf.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
-      expect(uvf.memberKey).to.not.be.undefined;
-      expect(uvf.recoveryKey).to.not.be.undefined;
-      expect(uvf.recoveryKey.privateKey).to.be.undefined;
+      const decrypted = await UniversalVaultFormat.decrypt(vault, accessToken, alice);
+
+      expect(decrypted.metadata.initialSeedId).to.eq(SPEC_INITIAL_SEED_ID);
+      expect(decrypted.metadata.latestSeedId).to.eq(SPEC_LATEST_SEED_ID);
+      expect(base64urlnopad.encode(decrypted.metadata.kdfSalt)).to.eq('NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8');
+      expect(base64urlnopad.encode(decrypted.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
+      expect(base64urlnopad.encode(decrypted.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
+      await expect(decrypted.memberKey.serializeKey()).resolves.toBe(await uvf.memberKey.serializeKey());
+      expect(decrypted.recoveryKey.publicKey).to.not.be.undefined;
+      expect(decrypted.recoveryKey.privateKey).to.be.undefined;
     });
 
     it('recover()', async () => {
-      const recoveryKey = 'cult hold all away buck do law relaxed other stimulus all bank fit indulge dad any ear grey cult golf all baby dig dip departure subsidy boring inner pioneer excellent chip do outer frighten carriage know sculpture copper downtown pretty universe twelve condition indirect fantasy extend excuse affair canvas anybody arrest kilometre notorious period online franchise accept sexy ad mouse away fatal tool leave whereas behind stake disease balance cook knock foreign design there sister kill fortune associate spelling lorry snake dive penalty martial affection inclusion heal clothes attribute drain devise civic debut buy nurse cost visual insertion site surprise relevant cost per apologize dinner terms see protect lottery worthy rational infect dog latest physician goods severe enjoyable acute concert problem primarily prey pen material melt';
+      const recoveryKey = await uvf.recoveryKey.createRecoveryKey();
 
-      const uvf = await UniversalVaultFormat.recover(vaultUvfFileContents, recoveryKey);
+      const recovered = await UniversalVaultFormat.recover(vaultUvfFileContents, recoveryKey);
 
-      expect(uvf).to.not.be.undefined;
-      expect(uvf.metadata).to.not.be.undefined;
-      expect(uvf.metadata.initialSeedId).to.eq(473544690);
-      expect(uvf.metadata.latestSeedId).to.eq(1075513622);
-      expect(base64urlnopad.encode(uvf.metadata.kdfSalt)).to.eq('NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8');
-      expect(base64urlnopad.encode(uvf.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
-      expect(base64urlnopad.encode(uvf.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
-      expect(uvf.memberKey).to.not.be.undefined;
-      expect(uvf.recoveryKey).to.not.be.undefined;
-      expect(uvf.recoveryKey.privateKey).to.not.be.undefined;
-      expect(uvf.recoveryKey.publicKey).to.not.be.undefined;
+      expect(recovered.metadata.initialSeedId).to.eq(SPEC_INITIAL_SEED_ID);
+      expect(recovered.metadata.latestSeedId).to.eq(SPEC_LATEST_SEED_ID);
+      expect(base64urlnopad.encode(recovered.metadata.kdfSalt)).to.eq('NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8');
+      expect(base64urlnopad.encode(recovered.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
+      expect(base64urlnopad.encode(recovered.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
+      expect(recovered.memberKey).to.not.be.undefined;
+      expect(recovered.recoveryKey.privateKey).to.not.be.undefined;
+      expect(recovered.recoveryKey.publicKey).to.not.be.undefined;
     });
 
     it('recover() fails for a well-formed recovery key of another vault', async () => {
       const otherRecoveryKey = await (await RecoveryKey.create()).createRecoveryKey();
 
-      await expect(UniversalVaultFormat.recover(vaultUvfFileContents, otherRecoveryKey)).rejects.toThrow(/does not contain recipient/);
+      await expect(UniversalVaultFormat.recover(vaultUvfFileContents, otherRecoveryKey)).rejects.toBeInstanceOf(UnwrapKeyError);
     });
 
     describe('instance methods', () => {
-      let uvf: UniversalVaultFormat;
-
-      beforeAll(async () => {
-        const json = `{
-            "fileFormat": "AES-256-GCM-32k",
-            "nameFormat": "AES-SIV-512-B64URL",
-            "seeds": {
-                "HDm38g": "ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs",
-                "gBryKw": "PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0",
-                "QBsJFg": "Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y"
-            },
-            "initialSeed": "HDm38g",
-            "latestSeed": "QBsJFg",
-            "kdf": "HKDF-SHA512",
-            "kdfSalt": "NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8",
-            "org.example.customfield": 42
-        }`;
-        const metadata = VaultMetadata.createFromJson(JSON.parse(json));
-        uvf = await UniversalVaultFormat.forTesting(metadata);
-      });
-
       it('encryptForUser() creates an access token', async () => {
         const token = await uvf.encryptForUser(alice.ecdhKeyPair.publicKey);
         expect(token).to.not.be.undefined;
@@ -319,11 +339,10 @@ describe('UVF', () => {
       });
 
       it('createMetadataFile() creates a vault.uvf file', async () => {
-        const json = await uvf.createMetadataFile('https.//example.com/api/', { id: '123', name: 'test', archived: false, creationTime: new Date(), requiredEmergencyKeyShares: 0, emergencyKeyShares: {} });
-        expect(json).to.not.be.undefined;
-        const jwe = JSON.parse(json) as JsonJWE;
+        const jwe = JSON.parse(vaultUvfFileContents) as JsonJWE;
         expect(jwe.protected).to.not.be.empty;
         expect(jwe.recipients).to.have.lengthOf(2);
+        expect(jwe.recipients.map(r => r.header.kid)).to.eql(['org.cryptomator.hub.memberkey', 'org.cryptomator.recoverykey']);
         expect(jwe.iv).to.not.be.empty;
         expect(jwe.ciphertext).to.not.be.empty;
         expect(jwe.tag).to.not.be.empty;
@@ -354,11 +373,24 @@ describe('UVF', () => {
         expect(hash).to.eq('RZK7ZH7KBXULNEKBMGX3CU42PGUIAIX4');
       });
 
-      it('encryptFile() creates some ciphertext', async () => {
+      it('encryptFile() binds the header to the seed and the node type', async () => {
         const rootDirId = base64.decode('5WEGzwKkAHPwVSjT2Brr3P3zLz7oMiNpMn/qBvht7eM=') as Uint8Array<ArrayBuffer>;
-        const fileContent = await uvf.encryptFile(rootDirId, uvf.metadata.initialSeedId);
+        // decrypts the file key from the header, using a header key derived for the given node type:
+        const decryptFileKey = async (file: Uint8Array, headerContext: string) => {
+          const seed = await crypto.subtle.importKey('raw', uvf.metadata.initialSeed, { name: 'HKDF' }, false, ['deriveKey']);
+          const headerKey = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: uvf.metadata.kdfSalt, info: UTF8.encode(headerContext) }, seed, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+          return crypto.subtle.decrypt({ name: 'AES-GCM', iv: file.slice(8, 20), additionalData: file.slice(0, 8) }, headerKey, file.slice(20, 68));
+        };
+
+        const fileContent = await uvf.encryptFile(rootDirId, uvf.metadata.initialSeedId, 'dirHeader');
+
         expect(fileContent).to.have.a.lengthOf(128);
         expect(fileContent.slice(0, 4)).to.eql(new Uint8Array([0x75, 0x76, 0x66, 0x01])); // magic bytes
+        expect(new DataView(fileContent.buffer, fileContent.byteOffset).getUint32(4, false)).to.eq(SPEC_INITIAL_SEED_ID);
+        await Promise.all([
+          expect(decryptFileKey(fileContent, 'dirHeader')).resolves.toHaveProperty('byteLength', 32),
+          expect(decryptFileKey(fileContent, 'fileHeader')).rejects.toThrow()
+        ]);
       });
     });
   });
