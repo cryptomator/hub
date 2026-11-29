@@ -474,7 +474,7 @@
   "vaultDetails.actions.recoveryKey": "Wiederherstellungsschlüssel",
   "vaultDetails.actions.claimOwnership": "Eigentümer werden",
   "vaultDetails.actions.recoverVault": "Tresorzugriff wiederherstellen",
-  "vaultDetails.emergencyAccess": "Emergency Access",
+  "vaultDetails.emergencyAccess": "Notfallzugriff",
   "vaultDetails.emergencyAccess.fix": "Reparieren",
   "vaultDetails.error.licenseViolated": "Deine Cryptomator Hub Lizenz hat die Anzahl der verfügbaren Sitze überschritten oder ist abgelaufen. Bitte informiere einen Hub-Administrator, um die Lizenz zu erneuern oder zu erweitern.",
   "vaultDetails.error.reactivateFailed": "Deine Cryptomator Hub-Lizenz hat die Anzahl der verfügbaren Sitze überschritten. Die Reaktivierung dieses Tresors würde das Limit überschreiten. Bitte informiere einen Hub-Administrator, um die Lizenz zu erweitern.",
