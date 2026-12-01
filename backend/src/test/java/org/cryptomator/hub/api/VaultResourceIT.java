@@ -1567,6 +1567,72 @@ public class VaultResourceIT {
 	}
 
 	@Nested
+	@DisplayName("As emergency access council member user2, who is no vault owner")
+	@TestSecurity(user = "User Name 2", roles = {"user"})
+	@OidcSecurity(claims = {
+			@Claim(key = "sub", value = "user2")
+	})
+	class AsCouncilMemberUser2 {
+
+		private static final String VAULT_ID = "7E57C0DE-0000-4000-8000-000100001111";
+
+		@BeforeEach
+		void setup() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						INSERT INTO "emergency_key_shares" ("vault_id", "council_member_id", "emergency_key_share")
+						VALUES ('%s', 'user2', 'jwe.jwe.jwe.emergency.user2');
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		@AfterEach
+		void teardown() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						DELETE FROM "emergency_key_shares" WHERE "vault_id" = '%s' AND "council_member_id" = 'user2';
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		@Test
+		@DisplayName("GET /vaults/7E57C0DE-0000-4000-8000-000100001111/members returns 200")
+		void testGetMembers() {
+			when().get("/vaults/{vaultId}/members", VAULT_ID)
+					.then().statusCode(200)
+					.body("id", hasItems("user1", "user2"));
+		}
+
+		@Test
+		@DisplayName("POST /vaults/7E57C0DE-0000-4000-8000-000100001111/effective-users/preview returns 200")
+		void testPreviewEffectiveUsers() {
+			given().contentType(ContentType.JSON).body(Map.of("user1", "OWNER"))
+					.when().post("/vaults/{vaultId}/effective-users/preview", VAULT_ID)
+					.then().statusCode(200)
+					.body("id", hasItems("user1"));
+		}
+
+		// a single council member must not change the vault, this takes a recovery process approved by the required number of council members
+		@ParameterizedTest(name = "{0} {1}")
+		@DisplayName("owner-only endpoints changing the vault (or not needed for emergency access) return 403")
+		@CsvSource(delimiter = '|', value = {
+				"PUT    | /vaults/{vaultId}/members                       | {\"user2\": \"OWNER\"}",
+				"PUT    | /vaults/{vaultId}/users/user2?role=OWNER        | {}",
+				"DELETE | /vaults/{vaultId}/authority/user1               | {}",
+				"GET    | /vaults/{vaultId}/users-requiring-access-grant  | {}",
+				"PUT    | /vaults/{vaultId}/uvf                           | {\"previousUvfMetadataFileDigest\": \"digest\", \"uvfMetadataFile\": \"file\", \"accessTokens\": {\"user2\": \"jwe.jwe.jwe.vault1.user2\"}}",
+				"POST   | /vaults/{vaultId}/access-tokens                 | {\"user2\": \"jwe.jwe.jwe.vault1.user2\"}",
+				"PUT    | /vaults/{vaultId}                               | {\"id\": \"7E57C0DE-0000-4000-8000-000100001111\", \"name\": \"Vault 1\", \"archived\": false, \"requiredEmergencyKeyShares\": 1, \"emergencyKeyShares\": {\"user2\": \"jwe.jwe.jwe.emergency.user2\"}}",
+		})
+		void testChangesAreForbidden(String method, String path, String body) {
+			given().contentType(ContentType.JSON).body(body)
+					.when().request(method, path, VAULT_ID)
+					.then().statusCode(403);
+		}
+
+	}
+
+	@Nested
 	@DisplayName("As unauthenticated user")
 	class AsAnonymous {
 
