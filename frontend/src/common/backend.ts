@@ -1,4 +1,4 @@
-import { base64 } from '@scure/base';
+import { base64, base64urlnopad } from '@scure/base';
 import AxiosStatic, { AxiosHeaders, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { JdenticonConfig, toSvg } from 'jdenticon';
 import authPromise from './auth';
@@ -468,6 +468,25 @@ class VaultService {
     return axiosAuth.get(`/vaults/${vaultId}/access-token?evenIfArchived=${evenIfArchived}`, { headers })
       .then(response => response.data)
       .catch((error) => rethrowAndConvertIfExpected(error, 402, 403));
+  }
+
+  /**
+   * Replaces the `vault.uvf` file of a UVF vault, e.g. after recovering it with new key material, together with all of its access tokens.
+   * @param vaultId The vault
+   * @param previousUvfMetadataFile The `vault.uvf` file the new one is based on; the change is rejected if the stored file differs
+   * @param uvfMetadataFile The new `vault.uvf` file
+   * @param grants The access tokens for the new key material, replacing all existing ones
+   * @throws {ConflictError} if the stored file is not the one the new one is based on
+   */
+  public async replaceUvfMetadata(vaultId: string, previousUvfMetadataFile: string, uvfMetadataFile: string, ...grants: AccessGrant[]): Promise<void> {
+    const previousDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', UTF8.encode(previousUvfMetadataFile)));
+    const body = {
+      previousUvfMetadataFileDigest: base64urlnopad.encode(previousDigest),
+      uvfMetadataFile: uvfMetadataFile,
+      accessTokens: Object.fromEntries(grants.map(grant => [grant.userId, grant.token]))
+    };
+    await axiosAuth.put(`/vaults/${vaultId}/uvf`, body)
+      .catch((error) => rethrowAndConvertIfExpected(error, 400, 402, 403, 404, 409));
   }
 
   public async grantAccess(vaultId: string, ...grants: AccessGrant[]) {

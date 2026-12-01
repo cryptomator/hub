@@ -183,6 +183,18 @@ describe('UVF', () => {
         await expect(VaultMetadata.createFromJson(withField('nameShorteningThreshold', threshold))).rejects.toThrow(/Invalid nameShorteningThreshold/);
       });
 
+      it('addSeed() adds a seed whose ID is derived from it and makes it the latest one', async () => {
+        const parsed = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
+
+        const seedId = await parsed.addSeed();
+        const reparsed = await VaultMetadata.createFromJson(parsed.payload()); // verifies all seed IDs
+
+        expect(parsed.latestSeedId).to.eq(seedId);
+        expect(parsed.initialSeedId).to.eq(SPEC_INITIAL_SEED_ID);
+        expect(reparsed.seeds.size).to.eq(4);
+        expect(reparsed.latestSeedId).to.eq(seedId);
+      });
+
       it('seedDigests() yields one 32 byte digest per seed, each starting with the seed ID', async () => {
         const parsed = await VaultMetadata.createFromJson(SPEC_PAYLOAD);
 
@@ -556,19 +568,21 @@ describe('UVF', () => {
       await expect(UniversalVaultFormat.decrypt(vault, accessToken, alice)).rejects.toThrow(/Recovery key pair mismatch/);
     });
 
-    it('recover()', async () => {
+    it('recover() keeps all seeds and adds a new latest one', async () => {
       const recoveryKey = await uvf.recoveryKey.createRecoveryKey();
+      const oldSeeds = new Map(uvf.metadata.seeds);
 
       const recovered = await UniversalVaultFormat.recover(vaultUvfFileContents, recoveryKey);
 
+      expect(recovered.metadata.seeds.size).to.eq(oldSeeds.size + 1);
+      for (const [seedId, seed] of oldSeeds) {
+        expect(recovered.metadata.seeds.get(seedId)).to.eql(seed);
+      }
+      expect(oldSeeds.has(recovered.metadata.latestSeedId)).to.be.false;
       expect(recovered.metadata.initialSeedId).to.eq(SPEC_INITIAL_SEED_ID);
-      expect(recovered.metadata.latestSeedId).to.eq(SPEC_LATEST_SEED_ID);
       expect(base64urlnopad.encode(recovered.metadata.kdfSalt)).to.eq('NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8');
-      expect(base64urlnopad.encode(recovered.metadata.initialSeed)).to.eq('ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs');
-      expect(base64urlnopad.encode(recovered.metadata.latestSeed)).to.eq('Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y');
-      expect(recovered.memberKey).to.not.be.undefined;
+      await expect(recovered.memberKey.serializeKey()).resolves.not.toBe(await uvf.memberKey.serializeKey());
       expect(recovered.recoveryKey.privateKey).to.not.be.undefined;
-      expect(recovered.recoveryKey.publicKey).to.not.be.undefined;
     });
 
     it('recover() fails for a well-formed recovery key of another vault', async () => {
@@ -600,7 +614,10 @@ describe('UVF', () => {
       const uvfFile = await recovered.createMetadataFile('https://example.com/api/', dto);
 
       expect(uvfFile).to.not.eq(vaultUvfFileContents);
-      await expect(VaultMetadata.decryptWithMemberKey(uvfFile, recovered.memberKey)).resolves.toBeDefined();
+      const reread = await VaultMetadata.decryptWithMemberKey(uvfFile, recovered.memberKey);
+      expect(reread.seeds).to.eql(recovered.metadata.seeds);
+      expect(reread.latestSeedId).to.eq(recovered.metadata.latestSeedId);
+      expect(reread.payload()['org.example.customfield']).to.eq(42);
       await expect(VaultMetadata.decryptWithMemberKey(uvfFile, uvf.memberKey)).rejects.toBeInstanceOf(UnwrapKeyError);
     });
 
@@ -646,10 +663,15 @@ describe('UVF', () => {
         await expect(UniversalVaultFormat.decrypt(vault, accessToken, alice)).resolves.toBeDefined();
       });
 
-      it('recoverVault() pins the seeds, too', async () => {
-        await UniversalVaultFormat.recoverVault({ ...dto, uvfMetadataFile: vaultUvfFileContents }, recoveryKey);
+      it('recoverVault() pins nothing, as its new seed is only pinned once stored by pinSeeds()', async () => {
+        await PinnedSeeds.of(seedDigests).store(vault.id);
+
+        const recovered = await UniversalVaultFormat.recoverVault({ ...dto, uvfMetadataFile: vaultUvfFileContents }, recoveryKey);
 
         expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(new Set(seedDigests));
+        await recovered.pinSeeds(vault.id);
+        expect((await PinnedSeeds.load(vault.id))?.digests).to.eql(await recovered.metadata.seedDigests());
+        expect((await recovered.metadata.seedDigests()).size).to.eq(seedDigests.length + 1);
       });
 
       it('recoverVault() rejects metadata lacking a pinned seed, whereas recover() does not consult the pins', async () => {

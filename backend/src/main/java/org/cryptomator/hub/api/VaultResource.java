@@ -6,6 +6,7 @@ import com.auth0.jwt.exceptions.JWTVerificationException;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.http.HttpServerRequest;
 import jakarta.annotation.security.RolesAllowed;
@@ -69,9 +70,13 @@ import org.jboss.logging.Logger;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -563,6 +568,65 @@ public class VaultResource {
 	@APIResponse(responseCode = "404", description = "unknown vault")
 	public String getUvfMetadata(@PathParam("vaultId") UUID vaultId) {
 		return vaultRepo.findByIdOptional(vaultId).map(Vault::getUvfMetadataFile).orElseThrow(NotFoundException::new);
+	}
+
+	@PUT
+	@Path("/{vaultId}/uvf")
+	@RolesAllowed("user")
+	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@Transactional
+	@Consumes(MediaType.APPLICATION_JSON)
+	@Operation(summary = "replaces the vault.uvf file and all access tokens",
+			description = "Replaces the vault.uvf file of a UVF vault, e.g. after recovering it with new key material, and atomically replaces all access tokens of the vault with the given ones. "
+					+ "Fails, if the stored file is not the one the client based its change on, i.e. if the SHA-256 digest (base64url, no padding) of the stored file differs from the given one.")
+	@APIResponse(responseCode = "204", description = "vault.uvf file and access tokens replaced")
+	@APIResponse(responseCode = "400", description = "not a UVF vault")
+	@APIResponse(responseCode = "402", description = "number of users granted access exceeds available license seats")
+	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
+	@APIResponse(responseCode = "404", description = "vault or at least one user not found")
+	@APIResponse(responseCode = "409", description = "the stored vault.uvf file is not the one the change is based on")
+	public Response replaceUvfMetadata(@PathParam("vaultId") UUID vaultId, @Valid @NotNull UvfMetadataReplacementDto dto) {
+		var vault = vaultRepo.findByIdOptional(vaultId).orElseThrow(NotFoundException::new);
+		if (vault.getFormat() != Vault.Format.UVF || vault.getUvfMetadataFile() == null) {
+			throw new BadRequestException("Not a UVF vault.");
+		}
+		if (!MessageDigest.isEqual(sha256(vault.getUvfMetadataFile()), decodeDigest(dto.previousUvfMetadataFileDigest))) {
+			throw new ClientErrorException("vault.uvf has been changed in the meantime.", Response.Status.CONFLICT);
+		}
+		vault.setUvfMetadataFile(dto.uvfMetadataFile);
+		vaultRepo.persist(vault);
+		accessTokenRepo.deleteByVault(vaultId); // tokens for the previous key material are useless and must not be mistaken for a grant
+		grantAccessTokens(vaultId, dto.accessTokens, false);
+		return Response.noContent().build();
+	}
+
+	private static byte[] sha256(String data) {
+		try {
+			return MessageDigest.getInstance("SHA-256").digest(data.getBytes(StandardCharsets.UTF_8));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 is guaranteed to be supported", e);
+		}
+	}
+
+	private static byte[] decodeDigest(String base64url) {
+		try {
+			return Base64.getUrlDecoder().decode(base64url);
+		} catch (IllegalArgumentException e) {
+			throw new BadRequestException("Malformed digest.", e);
+		}
+	}
+
+	/**
+	 * Replacement of a vault's {@code vault.uvf} file together with the access tokens for its new key material.
+	 *
+	 * @param previousUvfMetadataFileDigest SHA-256 digest (base64url, no padding) of the {@code vault.uvf} file the replacement is based on
+	 * @param uvfMetadataFile               the new {@code vault.uvf} file
+	 * @param accessTokens                  the new access tokens by user ID, replacing all existing ones
+	 */
+	@RegisterForReflection // part of the REST API (de)serialized by Jackson; explicit, as the native image is not covered by tests
+	public record UvfMetadataReplacementDto(@JsonProperty("previousUvfMetadataFileDigest") @NotBlank String previousUvfMetadataFileDigest,
+											@JsonProperty("uvfMetadataFile") @NotBlank String uvfMetadataFile,
+											@JsonProperty("accessTokens") @NotEmpty Map<@ValidId String, @ValidJWE String> accessTokens) {
 	}
 
 	@POST

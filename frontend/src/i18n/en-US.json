@@ -553,6 +553,7 @@
   "recoverVaultDialog.submit": "Recover Vault",
   "recoverVaultDialog.error.formValidationFailed": "Recovery Key must not be empty.",
   "recoverVaultDialog.error.invalidRecoveryKey": "Invalid Recovery Key.",
+  "recoverVaultDialog.error.vaultChanged": "The vault has been changed in the meantime. Please reload the page and try again.",
 
   "regenerateAccountKeyDialog.confirmRegenerateAccountKey.title": "Regenerate Account Key?",
   "regenerateAccountKeyDialog.confirmRegenerateAccountKey.description": "Afterwards, you can only add new devices with the new Account Key. Your existing devices remain intact.",

@@ -186,6 +186,7 @@ import ProcessAbortDialog from './ProcessAbortDialog.vue';
 import SegmentRing from './SegmentRing.vue';
 import type { MultiUserSelectExpose } from '../MultiUserSelectInputGroup.vue';
 import { VaultFormat8 } from '../../common/vaultFormat8';
+import { absBackendBaseURL } from '../../common/config';
 import { UniversalVaultFormat, VaultRollbackError } from '../../common/universalVaultFormat';
 
 const { t, d } = useI18n({ useScope: 'global' });
@@ -893,7 +894,15 @@ async function commitPermissionChange(prepared: PreparedPermissionChange) {
         return { userId: u.id, token: jwe };
       })
     );
-    if (accessGrants.length > 0) {
+    if (prepared.vaultKeys instanceof UniversalVaultFormat && isUvfVault(props.vault)) {
+      // the recovered vault has a new member key (and seed), so its metadata file is replaced along with all access tokens:
+      if (accessGrants.length === 0) {
+        throw new Error('No recipients for the recovered vault.'); // unreachable: the new membership has at least one owner
+      }
+      const uvfMetadataFile = await prepared.vaultKeys.createMetadataFile(absBackendBaseURL, props.vault);
+      await backend.vaults.replaceUvfMetadata(props.vault.id, props.vault.uvfMetadataFile, uvfMetadataFile, ...accessGrants);
+      await prepared.vaultKeys.pinSeeds(props.vault.id);
+    } else if (accessGrants.length > 0) {
       await backend.vaults.grantAccess(props.vault.id, ...accessGrants);
     }
 

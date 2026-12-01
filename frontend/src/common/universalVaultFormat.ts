@@ -371,11 +371,13 @@ export class PinnedSeeds {
  */
 export class VaultMetadata {
 
+  #latestSeedId: number;
+
   private constructor(
     public automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto,
     readonly seeds: Map<number, Uint8Array<ArrayBuffer>>,
     readonly initialSeedId: number,
-    readonly latestSeedId: number,
+    latestSeedId: number,
     readonly kdfSalt: Uint8Array<ArrayBuffer>,
     /** the recipients the file was encrypted for when it was read; empty for a new vault, replaced when {@link encrypt encrypting} */
     readonly recipientDetails: Record<string, RecipientDetails>,
@@ -389,6 +391,29 @@ export class VaultMetadata {
     if (!seeds.has(latestSeedId)) {
       throw new Error('Latest seed is missing');
     }
+    this.#latestSeedId = latestSeedId;
+  }
+
+  /** ID of the seed used for new files and directories */
+  public get latestSeedId(): number {
+    return this.#latestSeedId;
+  }
+
+  /**
+   * Adds a fresh random seed and makes it the latest one, so that files and directories created from now on are protected from anyone who only knows the previous seeds.
+   * All existing seeds are kept, as existing data remains encrypted with them.
+   * @returns the ID of the new seed
+   */
+  public async addSeed(): Promise<number> {
+    let seed: Uint8Array<ArrayBuffer>;
+    let seedId: number;
+    do { // the ID is derived from the seed, so draw anew in the (unlikely) case it is taken
+      seed = crypto.getRandomValues(new Uint8Array(32));
+      seedId = await computeSeedId(seed, this.kdfSalt);
+    } while (this.seeds.has(seedId));
+    this.seeds.set(seedId, seed);
+    this.#latestSeedId = seedId;
+    return seedId;
   }
 
   /**
@@ -776,11 +801,17 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
    */
   public async pinSeeds(vaultId: string): Promise<void> {
     const digests = await this.metadata.seedDigests();
-    const pinned = await PinnedSeeds.load(vaultId);
-    pinned?.assertContainedIn(digests);
+    const pinned = await UniversalVaultFormat.assertPinnedSeedsContainedIn(vaultId, digests);
     if (digests.size !== pinned?.digests.size) { // containing all pinned ones, a different size means newly seen seeds
       await PinnedSeeds.of(digests).store(vaultId);
     }
+  }
+
+  // checks the given seed digests against the ones pinned for the given vault, without pinning anything
+  private static async assertPinnedSeedsContainedIn(vaultId: string, digests: ReadonlySet<string>): Promise<PinnedSeeds | undefined> {
+    const pinned = await PinnedSeeds.load(vaultId);
+    pinned?.assertContainedIn(digests);
+    return pinned;
   }
 
   // The vault's recovery key as committed in the (authenticated) payload of the vault metadata, never as claimed by the server. If given, the private key must belong to it.
@@ -803,20 +834,24 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   }
 
   /**
-   * Recovers a vault known to this Hub using the recovery key. After recovery, all access tokens need to be re-issued.
+   * Recovers a vault known to this Hub using the recovery key, replacing its member key. Its {@link createMetadataFile metadata file} and all access tokens need to be
+   * replaced afterwards, and its seeds {@link pinSeeds pinned} once that succeeded.
    * @param vault The vault to recover
    * @param recoveryKey the vault's recovery key encoded into human-readable words
    * @returns The recovered vault
    * @throws {VaultRollbackError} if the vault metadata lacks a seed this browser has seen for this vault before
    */
   public static async recoverVault(vault: VaultDto & { uvfMetadataFile: string }, recoveryKey: string): Promise<UniversalVaultFormat> {
-    const uvf = await UniversalVaultFormat.recover(vault.uvfMetadataFile, recoveryKey);
-    await uvf.pinSeeds(vault.id);
+    const uvf = await UniversalVaultFormat.recoverWithoutNewSeed(vault.uvfMetadataFile, recoveryKey);
+    // check before adding the new seed, but don't pin anything yet: the new seed must not be pinned before the server stored it
+    await UniversalVaultFormat.assertPinnedSeedsContainedIn(vault.id, await uvf.metadata.seedDigests());
+    await uvf.metadata.addSeed();
     return uvf;
   }
 
   /**
-   * Recover the `vault.uvf` file using the recovery key. After recovery, all access tokens need to be re-issued.
+   * Recover the `vault.uvf` file using the recovery key, replacing its member key. Its {@link createMetadataFile metadata file} and all access tokens need to be replaced
+   * afterwards.
    *
    * This does not check the seeds against the ones this browser has seen before. Use {@link recoverVault} for a vault known to this Hub.
    * @param uvfMetadataFile contents of the `vault.uvf` file
@@ -824,6 +859,13 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
    * @returns The recovered vault
    */
   public static async recover(uvfMetadataFile: string, recoveryKey: string): Promise<UniversalVaultFormat> {
+    const uvf = await UniversalVaultFormat.recoverWithoutNewSeed(uvfMetadataFile, recoveryKey);
+    await uvf.metadata.addSeed();
+    return uvf;
+  }
+
+  // Replacing the member key requires a new seed, since whoever knew the previous member key knows all previous seeds. Both public callers add it.
+  private static async recoverWithoutNewSeed(uvfMetadataFile: string, recoveryKey: string): Promise<UniversalVaultFormat> {
     const recoveryKeyPair = await RecoveryKey.recover(recoveryKey);
     const metadata = await VaultMetadata.decryptWithRecoveryKey(uvfMetadataFile, recoveryKeyPair);
     const committedRecoveryKey = await UniversalVaultFormat.committedRecoveryKey(metadata, recoveryKeyPair.privateKey);

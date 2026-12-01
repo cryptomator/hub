@@ -34,6 +34,7 @@ import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,13 +49,17 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.interfaces.ECPrivateKey;
 import java.security.spec.ECGenParameterSpec;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -589,6 +594,118 @@ public class VaultResourceIT {
 					.body("creationTime", not("2222-11-11T11:11:11Z"))
 					.body("format", equalTo("UVF"))
 					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
+		}
+
+	}
+
+	@Nested
+	@DisplayName("As vault owner user1, replacing vault.uvf")
+	@TestSecurity(user = "User Name 1", roles = {"user"})
+	@OidcSecurity(claims = {
+			@Claim(key = "sub", value = "user1")
+	})
+	class ReplaceUvfMetadata {
+
+		private static final String VAULT_ID = "7E57C0DE-0000-4000-8000-00010000DDDD";
+		private static final String CURRENT_FILE = "{\"protected\":\"current\"}";
+
+		@BeforeEach
+		void setup() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						INSERT INTO "vault" ("id", "name", "description", "creation_time", "archived", "format", "uvf_metadata_file")
+						VALUES ('%1$s', 'Vault D', 'This is a UVF testvault.', '2020-02-20 20:20:20', FALSE, 'UVF', '%2$s');
+						INSERT INTO "vault_access" ("vault_id", "authority_id", "role")
+						VALUES ('%1$s', 'user1', 'OWNER'), ('%1$s', 'user2', 'MEMBER');
+						INSERT INTO "access_token" ("user_id", "vault_id", "vault_masterkey")
+						VALUES ('user1', '%1$s', 'jwe.jwe.jwe.vaultD.user1'), ('user2', '%1$s', 'jwe.jwe.jwe.vaultD.user2');
+						""".formatted(VAULT_ID, CURRENT_FILE));
+			}
+		}
+
+		@AfterEach
+		void teardown() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						DELETE FROM "vault" WHERE "id" = '%s';
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		private static String digest(String file) throws NoSuchAlgorithmException {
+			var digest = MessageDigest.getInstance("SHA-256").digest(file.getBytes(StandardCharsets.UTF_8));
+			return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+		}
+
+		private Map<String, String> storedState() throws SQLException {
+			var result = new HashMap<String, String>();
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				try (var rs = s.executeQuery("SELECT \"uvf_metadata_file\" FROM \"vault\" WHERE \"id\" = '%s'".formatted(VAULT_ID))) {
+					rs.next();
+					result.put("vault.uvf", rs.getString(1));
+				}
+				try (var rs = s.executeQuery("SELECT \"user_id\", \"vault_masterkey\" FROM \"access_token\" WHERE \"vault_id\" = '%s'".formatted(VAULT_ID))) {
+					while (rs.next()) {
+						result.put(rs.getString(1), rs.getString(2));
+					}
+				}
+			}
+			return result;
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 204, replacing vault.uvf and all access tokens")
+		void testReplace() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vaultD.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(204);
+
+			Assertions.assertEquals(Map.of("vault.uvf", "{\"protected\":\"new\"}", "user1", "jwe.jwe.jwe.vaultD.newUser1"), storedState(), "user2's token for the previous key material is gone");
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 409 and changes nothing if vault.uvf has been changed in the meantime")
+		void testReplaceStale() throws Exception {
+			var before = storedState();
+			var body = Map.of("previousUvfMetadataFileDigest", digest("{\"protected\":\"outdated\"}"), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vaultD.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(409);
+
+			Assertions.assertEquals(before, storedState());
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 400 for an empty set of access tokens")
+		void testReplaceWithoutTokens() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of());
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(400);
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100001111/uvf returns 400 for a Vault Format 8 vault")
+		void testReplaceVaultFormat8() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vault1.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", "7E57C0DE-0000-4000-8000-000100001111")
+					.then().statusCode(400);
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100002222/uvf returns 403 for a mere member")
+		void testReplaceAsMember() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vault2.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(403);
 		}
 
 	}
