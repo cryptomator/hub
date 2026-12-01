@@ -26,17 +26,15 @@ jobs:
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          package_json_file: frontend/package.json
+          working-directory: frontend
+          runtime: node@${{ env.NODE_VERSION }}
+          cache: true
+          install: false # dependencies are installed only after the lockfile check below
       - name: Check lockfile integrity
         working-directory: frontend
         run: bash scripts/check-lockfile.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-          cache-dependency-path: frontend/pnpm-lock.yaml
       - name: pnpm install
         working-directory: frontend
         run: pnpm install --frozen-lockfile
@@ -109,17 +107,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          package_json_file: frontend/package.json
+          working-directory: frontend
+          runtime: node@${{ env.NODE_VERSION }}
+          cache: true
+          install: false # dependencies are installed only after the lockfile check below
       - name: Check lockfile integrity
         working-directory: frontend
         run: bash scripts/check-lockfile.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-          cache-dependency-path: frontend/pnpm-lock.yaml
       - name: pnpm install
         working-directory: frontend
         run: pnpm install --frozen-lockfile
