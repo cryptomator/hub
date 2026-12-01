@@ -594,6 +594,31 @@ public class VaultResourceIT {
 					.body("creationTime", not("2222-11-11T11:11:11Z"))
 					.body("format", equalTo("UVF"))
 					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
+			Mockito.verify(eventLogger, Mockito.never()).logEmergencyAccessSetup(any(), any(), any(), any());
+		}
+
+		@ParameterizedTest(name = "{0}")
+		@Order(3)
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 200 and records an emergency access setup only if there are new emergency key shares")
+		@CsvSource(value = {"new key shares, 1", "unchanged key shares, 0"})
+		void testUpdateEmergencyKeyShares(String scenario, int expectedSetupEvents) {
+			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100003333");
+			// not a VaultDto, as the order of the council members must be defined:
+			var body = """
+					{
+						"id": "7E57C0DE-0000-4000-8000-000100003333", "name": "VaultUpdated", "description": "Vault updated.", "archived": false,
+						"requiredEmergencyKeyShares": 2,
+						"emergencyKeyShares": {"user1": "jwe.jwe.jwe.emergency3.user1", "user2": "jwe.jwe.jwe.emergency3.user2"}
+					}
+					""";
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100003333")
+					.then().statusCode(200)
+					.body("requiredEmergencyKeyShares", is(2))
+					.body("emergencyKeyShares.user1", equalTo("jwe.jwe.jwe.emergency3.user1"))
+					.body("emergencyKeyShares.user2", equalTo("jwe.jwe.jwe.emergency3.user2"));
+			Mockito.verify(eventLogger, Mockito.times(expectedSetupEvents)).logEmergencyAccessSetup(eq(uuid), eq("user1"), contains("\"requiredEmergencyKeyShares\": 2, \"emergencyCouncilMemberIds\": [\"user1\", \"user2\"]"), any());
 		}
 
 	}
@@ -1116,6 +1141,23 @@ public class VaultResourceIT {
 							}
 							""").put("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100002222")
 					.then().statusCode(400);
+		}
+
+		@Test
+		@Order(17)
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100002222/members returns 400 and changes nothing if none of the given members exists")
+		void setMembersNoneExisting() {
+			given().when().contentType(ContentType.JSON).body("""
+							{
+								"nonExistingUser": "OWNER",
+								"nonExistingGroup": "MEMBER"
+							}
+							""").put("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(400);
+
+			given().when().get("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(200)
+					.body("id", hasItems("group1", "group2"));
 		}
 
 		@Test

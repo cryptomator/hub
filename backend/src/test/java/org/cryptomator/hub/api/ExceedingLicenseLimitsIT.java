@@ -37,7 +37,9 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.RestAssured.when;
+import static org.hamcrest.CoreMatchers.hasItem;
 import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.text.IsEqualIgnoringCase.equalToIgnoringCase;
 
@@ -151,6 +153,21 @@ class ExceedingLicenseLimitsIT {
 
 		given().when().put("/vaults/{vaultId}/groups/{groupId}", "7E57C0DE-0000-4000-8000-000100001111", "group91")
 				.then().statusCode(402);
+	}
+
+	@Test
+	@Order(1)
+	@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100001111/members returns 402 and changes nothing, if the new members exceed the seats")
+	void setMembersOfVaultExceedingSeats() {
+		Assumptions.assumeTrue(vaultResourceIT.effectiveVaultAccessRepo.countSeatOccupyingUsers() == 2);
+
+		given().contentType(ContentType.JSON).body(Map.of("user1", "OWNER", "user2", "MEMBER", "group91", "MEMBER"))
+				.when().put("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100001111")
+				.then().statusCode(402);
+
+		when().get("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100001111")
+				.then().statusCode(200)
+				.body("id", not(hasItem("group91")));
 	}
 
 	@Order(2)
