@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Redesigned all dialogs ([#507](https://github.com/cryptomator/hub/pull/507))
 - Redesigned the vault details panel ([#514](https://github.com/cryptomator/hub/pull/514))
 - Updated to Quarkus 3.39.5 ([#502](https://github.com/cryptomator/hub/pull/502))
+- Updated `com.auth0:java-jwt` from 4.6.1 to 4.6.2
 - Updated frontend dependencies, including vue-router 5.5 and altcha 3.7 ([4517c6f6](https://github.com/cryptomator/hub/commit/4517c6f6d2674b86eaf0f9aaa84be57c4ff92983), [914c443e](https://github.com/cryptomator/hub/commit/914c443edbc95cad70d425b6c82b4762607a3b5b), [deb4a535](https://github.com/cryptomator/hub/commit/deb4a535bfeb91d5b0cdf3b9db50b613afd1b4e1))
 
 ### Fixed
