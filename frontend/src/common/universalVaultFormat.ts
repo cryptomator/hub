@@ -371,7 +371,8 @@ export class PinnedSeeds {
  */
 export class VaultMetadata {
 
-  #latestSeedId: number;
+  // not an ES private field (`#`): instances are held in Vue refs, whose proxies can not access those
+  private currentLatestSeedId: number;
 
   private constructor(
     public automaticAccessGrant: VaultMetadataJWEAutomaticAccessGrantDto,
@@ -391,12 +392,12 @@ export class VaultMetadata {
     if (!seeds.has(latestSeedId)) {
       throw new Error('Latest seed is missing');
     }
-    this.#latestSeedId = latestSeedId;
+    this.currentLatestSeedId = latestSeedId;
   }
 
   /** ID of the seed used for new files and directories */
   public get latestSeedId(): number {
-    return this.#latestSeedId;
+    return this.currentLatestSeedId;
   }
 
   /**
@@ -412,7 +413,7 @@ export class VaultMetadata {
       seedId = await computeSeedId(seed, this.kdfSalt);
     } while (this.seeds.has(seedId));
     this.seeds.set(seedId, seed);
-    this.#latestSeedId = seedId;
+    this.currentLatestSeedId = seedId;
     return seedId;
   }
 

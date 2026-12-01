@@ -1,6 +1,7 @@
 import { base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import { VaultDto } from '../../src/common/backend';
 import { OtherVaultMember, UnwrapKeyError, UserKeys } from '../../src/common/crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from '../../src/common/jwe';
@@ -533,6 +534,17 @@ describe('UVF', () => {
       expect(uvf.metadata).to.not.be.undefined;
       expect(uvf.memberKey).to.not.be.undefined;
       expect(uvf.recoveryKey).to.not.be.undefined;
+    });
+
+    it('works when held in a Vue ref, i.e. accessed through a reactive proxy', async () => {
+      const uvfRef = ref(await UniversalVaultFormat.create({ enabled: true, trustThreshold: 1 }));
+
+      await uvfRef.value.metadata.addSeed();
+      const uvfFile = await uvfRef.value.createMetadataFile('https://example.com/api/', dto);
+      await uvfRef.value.pinSeeds('reactive');
+
+      const reread = await VaultMetadata.decryptWithMemberKey(uvfFile, uvfRef.value.memberKey);
+      expect(reread.latestSeedId).to.eq(uvfRef.value.metadata.latestSeedId);
     });
 
     it('decrypt()', async () => {
