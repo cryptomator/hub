@@ -1,8 +1,8 @@
 <template>
   <div class="flex rounded-md shadow-xs">
-    <div class="relative flex items-stretch grow focus-within:z-10" @keydown.capture="onKeydown" @mousedown.capture="onMousedown" @pointermove.capture="onPointermove">
+    <div class="relative flex items-stretch grow focus-within:z-10" @keydown.capture="onKeydown" @mousedown.capture="onMousedown">
       <Combobox v-slot="{ activeOption }" as="div" class="w-full" @update:model-value="value => selectedItem = value">
-        <HighlightReporter :option="activeOption" @change="onHighlight" />
+        <HighlightReporter :option="activeOption" @change="option => emit('highlight', option)" />
         <div class="relative">
           <div v-if="showIcon" class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
             <UsersIcon v-if="selectedItem === undefined" class="h-5 w-5 text-gray-400" aria-hidden="true" />
@@ -102,44 +102,26 @@ const hasActionButton = computed(() => !!props.actionTitle);
 const fieldShapeClass = computed(() => [hasActionButton.value ? 'rounded-l-md' : 'rounded-md', props.showIcon ? 'px-10' : 'pl-3 pr-10']);
 
 // Without an action button, a selection acts immediately. Headless UI also selects the active option on Tab and blur,
-// and activates the first result on its own, so only a click on a result or Enter after moving the highlight counts.
-let userMovedHighlight = false;
+// so only a click on a result or Enter counts. Enter takes the first result, which Headless UI activates on its own.
 let explicitPick = false;
 
 function onKeydown(event: KeyboardEvent) {
-  if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp'].includes(event.key)) {
-    userMovedHighlight = true;
-  } else if (event.key === 'Enter' && userMovedHighlight) {
+  if (event.key === 'Enter') {
     markExplicitPick();
-  }
-}
-
-function onPointermove(event: PointerEvent) {
-  if (isOnOption(event)) {
-    userMovedHighlight = true;
   }
 }
 
 // Headless UI selects an option on a left-button mousedown, which on touch only follows a tap, not a scroll
 function onMousedown(event: MouseEvent) {
-  if (event.button === 0 && isOnOption(event)) {
-    userMovedHighlight = true;
+  if (event.button === 0 && (event.target as Element).closest('[role="option"]') !== null) {
     markExplicitPick();
   }
-}
-
-function isOnOption(event: Event) {
-  return (event.target as Element).closest('[role="option"]') !== null;
 }
 
 // only valid for the selection Headless UI makes while handling the current event, which may make none
 function markExplicitPick() {
   explicitPick = true;
   setTimeout(() => explicitPick = false);
-}
-
-function onHighlight(option: T | undefined) {
-  emit('highlight', userMovedHighlight ? option : undefined);
 }
 
 const selectedItem = shallowRef<T>();
@@ -169,7 +151,6 @@ const debouncedSearch = debounce(async () => {
   }
 });
 watch(query, async (newQuery) => {
-  userMovedHighlight = false;
   if (newQuery == '') {
     searchResult.value = [];
     debouncedSearch.cancel();
