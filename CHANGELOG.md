@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0](https://github.com/cryptomator/hub/compare/2.1.5...2.2.0) (2026-01-12)
+
+### Added
+
+- Show a short onboarding tour to newly created users, remembered across browsers and devices and replayable from the profile menu ([#495](https://github.com/cryptomator/hub/pull/495))
+- Helm chart: `hub.extraArgs` passes additional runtime arguments to the Hub binary, e.g. to limit heap and off-heap memory ([93ed1176](https://github.com/cryptomator/hub/commit/93ed1176f7a47e8eb96198c833291bcfb4fdbd1f))
+
+### Changed
+
+- Updated Keycloak to 26.8.2-3 (published as `26.8.2.3`) and disabled the deprecated "Full scope allowed" switch on Hub's Keycloak clients in favor of explicit role scope mappings. Existing realms are not migrated automatically: assign the [`kc-admin-api` client scope](https://www.keycloak.org/docs/latest/upgrading/index.html#admin-rest-api-now-enforces-an-audience-check) as a default client scope to `cryptomatorhub-system` and, if present, `cryptomatorhub-cli`, otherwise Hub's requests to Keycloak fail with `401 Unauthorized`. Also [disable the switch](https://www.keycloak.org/docs/latest/upgrading/index.html#full-scope-allowed-switch-on-clients-is-deprecated) on each client and map its roles, otherwise Keycloak keeps logging a deprecation warning: realm roles `user`, `create-vaults`, `admin` for `cryptomatorhub`, realm role `user` for `cryptomator`, `realm-management` role `realm-admin` for `cryptomatorhub-system`, and, if present, realm roles `user`, `create-vaults` plus `realm-management` role `manage-users` for `cryptomatorhub-cli`. ([#512](https://github.com/cryptomator/hub/pull/512), [ace94566](https://github.com/cryptomator/hub/commit/ace94566d55c6702497a12f80fa3309c5072f120))
+- License entitlements are no longer part of the public `/api/config` response and are now served to authenticated users via `/api/license/entitlements` ([#513](https://github.com/cryptomator/hub/pull/513))
+- Redesigned all dialogs ([#507](https://github.com/cryptomator/hub/pull/507))
+- Redesigned the vault details panel ([#514](https://github.com/cryptomator/hub/pull/514))
+- Updated to Quarkus 3.39.5 ([#502](https://github.com/cryptomator/hub/pull/502))
+- Updated `com.auth0:java-jwt` from 4.6.1 to 4.6.2
+- Updated frontend dependencies, including vue-router 5.5 and altcha 3.7 ([4517c6f6](https://github.com/cryptomator/hub/commit/4517c6f6d2674b86eaf0f9aaa84be57c4ff92983), [914c443e](https://github.com/cryptomator/hub/commit/914c443edbc95cad70d425b6c82b4762607a3b5b), [deb4a535](https://github.com/cryptomator/hub/commit/deb4a535bfeb91d5b0cdf3b9db50b613afd1b4e1))
+
+### Fixed
+
+- Fixed automatic access grants leaving vault owners without the vault's recovery key: owners now always need to be granted access manually ([#511](https://github.com/cryptomator/hub/pull/511))
+- Automatic access grants now respect the license's seat limit, like manual grants do ([#509](https://github.com/cryptomator/hub/pull/509))
+- Fixed access tokens being accepted for vaults the user has no access to ([#509](https://github.com/cryptomator/hub/pull/509))
+- Failed unlock attempts with a legacy device no longer show up as that device's last access ([#510](https://github.com/cryptomator/hub/pull/510))
+- Fixed device registration when the device ID belongs to another user's legacy device ([#508](https://github.com/cryptomator/hub/pull/508))
+- Completing an emergency access recovery now checks the identities of all future members before changing the vault's membership, so cancelling the trust warning no longer leaves the membership changed without access granted ([#507](https://github.com/cryptomator/hub/pull/507))
+- The emergency access dialog now reports a recovery process whose signatures don't verify right away and no longer counts its approvals ([#507](https://github.com/cryptomator/hub/pull/507))
+- Browsers whose stored user keys predate Hub 1.4.0 no longer generate a signing key that doesn't match the user's published one; they now need to be set up again with the Account Key ([fa240e14](https://github.com/cryptomator/hub/commit/fa240e1474c4e8cc55c6db087ba3a42ec49d14f4))
+- The API now responds with `400 Bad Request` instead of `500 Internal Server Error` when a vault is created without `emergencyKeyShares` or vault members are set with a `null` role ([d7e72f38](https://github.com/cryptomator/hub/commit/d7e72f3894aef462f453751748de9d53a88ff7bd), [7b23d65e](https://github.com/cryptomator/hub/commit/7b23d65ec7cc5cae97c81d3ee3dee580a10da436))
+- Helm chart: the default Content Security Policy now allows the license API configured via `hub.license.apiUrl` ([b0c59957](https://github.com/cryptomator/hub/commit/b0c59957b902aeee61d5042eb5102ac1f36c9e8e))
+
+### Security
+
+- Mitigated CVE-2026-114938 in the Keycloak image by updating to 26.8.2-3 ([ace94566](https://github.com/cryptomator/hub/commit/ace94566d55c6702497a12f80fa3309c5072f120))
+
+## [2.1.5](https://github.com/cryptomator/hub/compare/2.1.4...2.1.5) (2026-10-29)
+
+### Security
+
+- Verify server-supplied public keys against own private key ([GHSA-whxx-r8gm-fpjq](https://github.com/cryptomator/hub/security/advisories/GHSA-whxx-r8gm-fpjq))
+- Verify server-supplied user key pair against pinned public keys ([GHSA-hq35-2xmw-f8xp](https://github.com/cryptomator/hub/security/advisories/GHSA-hq35-2xmw-f8xp))
+
 ## [2.1.4](https://github.com/cryptomator/hub/compare/2.1.3...2.1.4) (2026-10-23)
 
 ### Fixed
