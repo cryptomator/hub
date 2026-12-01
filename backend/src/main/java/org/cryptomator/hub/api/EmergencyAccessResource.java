@@ -50,9 +50,11 @@ public class EmergencyAccessResource {
 	private final Vault.Repository vaultRepo;
 	private final EventLogger eventLogger;
 	private final HttpServerRequest request; // @RequestScoped bean, injected as a client proxy resolving against the current request
+	private final RecoveryApprovalVerifier approvalVerifier;
 
 	@Inject
-	EmergencyAccessResource(EmergencyRecoveryProcess.Repository recoverProcessRepo, RecoveredEmergencyKeyShares.Repository recoveredKeySharesRepo, JsonWebToken jwt, Vault.Repository vaultRepo, EventLogger eventLogger, HttpServerRequest request) {
+	EmergencyAccessResource(EmergencyRecoveryProcess.Repository recoverProcessRepo, RecoveredEmergencyKeyShares.Repository recoveredKeySharesRepo, JsonWebToken jwt, Vault.Repository vaultRepo, EventLogger eventLogger, HttpServerRequest request, RecoveryApprovalVerifier approvalVerifier) {
+		this.approvalVerifier = approvalVerifier;
 		this.recoverProcessRepo = recoverProcessRepo;
 		this.recoveredKeySharesRepo = recoveredKeySharesRepo;
 		this.jwt = jwt;
@@ -112,6 +114,18 @@ public class EmergencyAccessResource {
 			return keyShareEntity;
 		}));
 		process.setRecoveredKeyShares(keyShares);
+		for (var keyShare : dto.recoveredKeyShares.entrySet()) {
+			var memberId = keyShare.getKey();
+			var recoveredKeyShare = keyShare.getValue().recoveredKeyShare();
+			var signedProcessInfo = keyShare.getValue().signedProcessInfo();
+			if (recoveredKeyShare == null && signedProcessInfo == null) {
+				continue; // not approved yet
+			}
+			// only the starter can have approved the new process, and an approval consists of a recovered key share and a matching signature:
+			if (!memberId.equals(currentUser) || recoveredKeyShare == null || !approvalVerifier.isValidApproval(process, memberId, signedProcessInfo)) {
+				throw new BadRequestException("Invalid approval of the recovery process by member " + memberId);
+			}
+		}
 		recoverProcessRepo.persist(process);
 
 		// audit logging
@@ -130,14 +144,19 @@ public class EmergencyAccessResource {
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Operation(summary = "adds recovered key share")
 	@APIResponse(responseCode = "204", description = "key share added")
-	@APIResponse(responseCode = "400", description = "invalid request, e.g. missing required fields")
+	@APIResponse(responseCode = "400", description = "invalid request, e.g. missing required fields or a signed process info that does not match the process or the user's key")
+	@APIResponse(responseCode = "404", description = "process not found or current user is not a member of it")
 	@Transactional
-	public Response addRecoveredKeyShare(@PathParam("processId") UUID processId, RecoveredKeyShareDto dto) {
+	public Response addRecoveredKeyShare(@PathParam("processId") UUID processId, @Valid @NotNull RecoveredKeyShareDto dto) {
 		var id = new RecoveredEmergencyKeyShares.Id(jwt.getSubject(), processId);
 
 		var myKeyShare = recoveredKeySharesRepo.findById(id);
 		if (myKeyShare == null) {
 			throw new NotFoundException("Recovery process not found or user not part of emergency access council");
+		}
+		var process = recoverProcessRepo.findByIdOptional(processId).orElseThrow(NotFoundException::new);
+		if (dto.recoveredKeyShare == null || !approvalVerifier.isValidApproval(process, jwt.getSubject(), dto.signedProcessInfo)) {
+			throw new BadRequestException("Invalid approval of the recovery process");
 		}
 
 		myKeyShare.setRecoveredKeyShare(dto.recoveredKeyShare);
