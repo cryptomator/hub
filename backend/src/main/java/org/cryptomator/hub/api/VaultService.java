@@ -77,10 +77,9 @@ public class VaultService {
 	 */
 	public void replaceMembers(Vault vault, Map<String, Role> memberRoles) {
 		var vaultId = vault.getId();
-		var newVaultAccess = authorityRepo.findAllInList(memberRoles.keySet()).map(authority -> {
-			assert memberRoles.containsKey(authority.getId());
-			return VaultAccess.create(vault, authority, memberRoles.get(authority.getId()));
-		}).toList();
+		var newVaultAccess = authorityRepo.findAllInList(memberRoles.keySet())
+				.map(authority -> VaultAccess.create(vault, authority, memberRoles.get(authority.getId())))
+				.toList();
 		if (newVaultAccess.isEmpty()) {
 			throw new BadRequestException("No (valid) members given.");
 		}
@@ -99,7 +98,6 @@ public class VaultService {
 		var updatedMembers = oldVaultAccess.stream()
 				.filter(isNew)
 				.filter(hasChangedRole)
-				.peek(va -> va.setRole(memberRoles.get(va.getId().authorityId())))
 				.toList();
 
 		// resolve group members and simulate new seat count:
@@ -111,6 +109,8 @@ public class VaultService {
 		if (newSeatOccupyingUsers.size() > license.getEntitlements().seats()) {
 			throw new PaymentRequiredException("License seats exceeded. Cannot add more users.");
 		}
+
+		updatedMembers.forEach(va -> va.setRole(memberRoles.get(va.getId().authorityId())));
 
 		// Audit Log
 		addedMembers.forEach(va -> eventLogger.logVaultMemberAdded(jwt.getSubject(), vaultId, va.getId().authorityId(), va.getRole()));
@@ -137,10 +137,11 @@ public class VaultService {
 	 * @throws ClientErrorException with status 409, if the stored file is not the one the replacement is based on
 	 */
 	public void replaceUvfMetadata(Vault vault, String previousUvfMetadataFileDigest, String uvfMetadataFile) {
-		if (vault.getFormat() != Vault.Format.UVF || vault.getUvfMetadataFile() == null) {
+		var storedUvfMetadataFile = vault.getUvfMetadataFile();
+		if (vault.getFormat() != Vault.Format.UVF || storedUvfMetadataFile == null) {
 			throw new BadRequestException("Not a UVF vault.");
 		}
-		if (!MessageDigest.isEqual(sha256(vault.getUvfMetadataFile()), decodeDigest(previousUvfMetadataFileDigest))) {
+		if (!MessageDigest.isEqual(sha256(storedUvfMetadataFile), decodeDigest(previousUvfMetadataFileDigest))) {
 			throw new ClientErrorException("vault.uvf has been changed in the meantime.", Response.Status.CONFLICT);
 		}
 		vault.setUvfMetadataFile(uvfMetadataFile);

@@ -114,7 +114,7 @@ public class VaultResource {
 	private final VaultService vaultService;
 
 	@Inject
-	@SuppressWarnings("deprecation")
+	@SuppressWarnings("removal")
 	VaultResource(EventLogger eventLogger, AccessToken.Repository accessTokenRepo, Device.Repository deviceRepo, Group.Repository groupRepo, User.Repository userRepo, EffectiveVaultAccess.Repository effectiveVaultAccessRepo, LegacyAccessToken.Repository legacyAccessTokenRepo, Vault.Repository vaultRepo, VaultAccess.Repository vaultAccessRepo, JsonWebToken jwt, LicenseHolder license, VaultUnlockMetrics vaultUnlockMetrics, HttpServerRequest request, VaultMembersJoinedBroadcaster vaultMembersJoinedBroadcaster, Event<VaultMembersJoined> vaultMembersJoinedEvent, VaultService vaultService) {
 		this.eventLogger = eventLogger;
 		this.accessTokenRepo = accessTokenRepo;

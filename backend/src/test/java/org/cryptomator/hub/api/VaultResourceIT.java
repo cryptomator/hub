@@ -594,7 +594,7 @@ public class VaultResourceIT {
 					.body("creationTime", not("2222-11-11T11:11:11Z"))
 					.body("format", equalTo("UVF"))
 					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
-			Mockito.verify(eventLogger, Mockito.never()).logEmergencyAccessSetup(any(), any(), any(), any());
+			verify(eventLogger, never()).logEmergencyAccessSetup(any(), any(), any(), any());
 		}
 
 		@ParameterizedTest(name = "{0}")
@@ -618,7 +618,7 @@ public class VaultResourceIT {
 					.body("requiredEmergencyKeyShares", is(2))
 					.body("emergencyKeyShares.user1", equalTo("jwe.jwe.jwe.emergency3.user1"))
 					.body("emergencyKeyShares.user2", equalTo("jwe.jwe.jwe.emergency3.user2"));
-			Mockito.verify(eventLogger, Mockito.times(expectedSetupEvents)).logEmergencyAccessSetup(eq(uuid), eq("user1"), contains("\"requiredEmergencyKeyShares\": 2, \"emergencyCouncilMemberIds\": [\"user1\", \"user2\"]"), any());
+			verify(eventLogger, times(expectedSetupEvents)).logEmergencyAccessSetup(eq(uuid), eq("user1"), contains("\"requiredEmergencyKeyShares\": 2, \"emergencyCouncilMemberIds\": [\"user1\", \"user2\"]"), any());
 		}
 
 	}
