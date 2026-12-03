@@ -170,7 +170,7 @@ import { base64 } from '@scure/base';
 import * as R from 'remeda';
 import { computed, reactive, ref, Ref, toRaw, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import backend, { AccessGrant, ActivatedUser, AuthorityDto, didCompleteSetup, GroupDto, isUvfVault, MemberDto, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
+import backend, { AccessGrant, ActivatedUser, AuthorityDto, ConflictError, didCompleteSetup, ForbiddenError, GroupDto, isUvfVault, MemberDto, NotFoundError, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
 import { AccessTokenProducing, asPublicKey, UserKeys } from '../../common/crypto';
 import { EmergencyAccess } from '../../common/emergencyaccess';
 import { ECDSA_P384, JWT, JWTHeader } from '../../common/jwt';
@@ -266,7 +266,7 @@ const didAddMyShare = computed(() => {
 const open = ref(false);
 const processing = ref(false);
 const onError = ref<Error>();
-// shown while the membership has been replaced but the vault key has not been shared with every recipient yet:
+// shown while the vault key is being shared with the recipients of a permission change:
 const accessProgress = ref<{ done: number, total: number }>();
 
 const existingProcesses = ref<RecoveryProcessDto[]>([]);
@@ -514,13 +514,26 @@ function handleRecoveryAborted() {
 
 const initialFocus = computed(() => phase.value === 'start' && processType.value === 'CHANGE_PERMISSIONS' ? ownersSelect.value?.focusTarget : closeButton.value);
 
-const errorMessage = computed(() => {
-  if (onError.value instanceof PaymentRequiredError) {
+// describes why starting, approving or completing a process failed:
+function describeError(error: Error): string {
+  if (error instanceof PaymentRequiredError) {
     return t('vaultDetails.error.licenseViolated');
-  } else if (onError.value instanceof VaultRollbackError) {
+  } else if (error instanceof ConflictError) {
+    return t('emergencyAccessDialog.error.vaultChanged');
+  } else if (error instanceof NotFoundError) {
+    return t('emergencyAccessDialog.error.processNoLongerExists');
+  } else if (error instanceof ForbiddenError) {
+    return t('emergencyAccessDialog.error.notApproved');
+  } else if (error instanceof VaultRollbackError) {
     return `${t('vaultRollbackWarning.title')} ${t('vaultRollbackWarning.description')}`;
-  } else if (onError.value) {
-    return t('common.unexpectedError', [onError.value.message]);
+  } else {
+    return t('common.unexpectedError', [error.message]);
+  }
+}
+
+const errorMessage = computed(() => {
+  if (onError.value) {
+    return describeError(onError.value);
   } else if (phase.value === 'start' && conflictingProcessExists.value) {
     return t('recoveryDialog.error.processAlreadyExists');
   } else if (processTampered.value) {
@@ -808,13 +821,14 @@ async function approveRecovery() {
  * PHASE THREE: By adding the last required share, we can complete the recovery process.
  */
 /**
- * A CHANGE_PERMISSIONS completion ready to be committed: the recovered vault key plus the membership and grantees exactly as
+ * A CHANGE_PERMISSIONS completion ready to be committed: my approval and the recovered vault key plus the grantees exactly as
  * shown to (and acknowledged by) the user when the dialog was opened. Nothing is reloaded from the server at this point.
+ * The membership is not part of it: the backend applies the one stated in the approved process.
  */
 type PreparedPermissionChange = {
   processId: string;
+  signedProcessInfo: string;
   vaultKeys: AccessTokenProducing;
-  membersWithRole: Record<string, VaultRole>;
   usersToGrant: (MemberDto & ActivatedUser)[];
 };
 
@@ -833,6 +847,8 @@ async function completeRecovery() {
 
     const process = structuredClone(toRaw(props.recoveryProcess));
     process.recoveredKeyShares[props.me.id] = await addMyShare(process, userKeys);
+    // my approval is not stored beforehand, but sent along with the completion, which the backend only accepts for a sufficiently approved process:
+    const signedProcessInfo = process.recoveredKeyShares[props.me.id].signedProcessInfo!;
 
     const keyShares = Object.values(process.recoveredKeyShares).filter(p => p.recoveredKeyShare !== undefined).map(p => p.recoveredKeyShare!);
 
@@ -841,18 +857,7 @@ async function completeRecovery() {
     const recoveredKey = wordEncoder.encodePadded(recoveredKeyBytes);
 
     if (process.type === 'COUNCIL_CHANGE') {
-      if (councilMembers.value.length < process.details.newRequiredKeyShares) {
-        throw new Error(t('emergencyAccessDialog.error.insufficientCouncilMembers', [councilMembers.value.length, process.details.newRequiredKeyShares]));
-      }
-      const keyShares = await EmergencyAccess.split(props.vault.id, recoveredKeyBytes, process.details.newRequiredKeyShares, ...councilMembers.value);
-      await backend.vaults.createOrUpdateVault({
-        ...props.vault,
-        requiredEmergencyKeyShares: process.details.newRequiredKeyShares,
-        emergencyKeyShares: keyShares
-      });
-      await backend.emergencyAccess.complete(process.id);
-      emit('updated');
-      showSuccess.value = true;
+      await commitCouncilChange(process, signedProcessInfo, recoveredKeyBytes);
     } else if (process.type === 'CHANGE_PERMISSIONS') {
       const vaultKeys: AccessTokenProducing = isUvfVault(props.vault)
         ? await UniversalVaultFormat.recoverVault(props.vault, recoveredKey)
@@ -862,28 +867,37 @@ async function completeRecovery() {
       if (!pending) {
         throw new Error('Recipients of the permission change have not been resolved.'); // unreachable: the button is disabled until they are
       }
-      await commitPermissionChange({ processId: process.id, vaultKeys: vaultKeys, membersWithRole: pending.membersWithRole, usersToGrant: pending.usersToGrant });
+      await commitPermissionChange({ processId: process.id, signedProcessInfo: signedProcessInfo, vaultKeys: vaultKeys, usersToGrant: pending.usersToGrant });
     }
   } catch (error) {
     console.error('Completing emergency recovery failed.', error);
     onError.value = error instanceof Error ? error : new Error('Unknown Error');
+    if (error instanceof ConflictError) {
+      emit('updated'); // nothing has been changed, but the vault shown here is outdated; reopening this dialog uses the reloaded one
+    }
   }
 }
 
-// replaces the membership, shares the vault key with exactly the prepared recipients and completes the process:
-async function commitPermissionChange(prepared: PreparedPermissionChange) {
-  // the process may have been aborted (e.g. by another council member) while this dialog was open;
-  // the membership endpoint does not know about the process, so make sure it still exists before replacing anything:
-  const processes = await backend.emergencyAccess.findProcessesForVault(props.vault.id);
-  if (!processes.some(p => p.id === prepared.processId)) {
-    throw new Error(t('emergencyAccessDialog.error.processNoLongerExists'));
+// splits the recovered key among the new council and completes the process. In the same step, the backend applies the approved number of required key shares:
+async function commitCouncilChange(process: Extract<RecoveryProcessDto, { type: 'COUNCIL_CHANGE' }>, signedProcessInfo: string, recoveredKeyBytes: Uint8Array) {
+  if (councilMembers.value.length < process.details.newRequiredKeyShares) {
+    throw new Error(t('emergencyAccessDialog.error.insufficientCouncilMembers', [councilMembers.value.length, process.details.newRequiredKeyShares]));
   }
-  // from here on the vault is in an intermediate state until every recipient holds a key, so the dialog stays blocked:
+  // the backend only accepts key shares for exactly the approved council:
+  if (councilMembers.value.length !== new Set(process.details.newCouncilMemberIds).size) {
+    throw new Error(t('emergencyAccessDialog.error.councilMemberUnavailable'));
+  }
+  const keyShares = await EmergencyAccess.split(props.vault.id, recoveredKeyBytes, process.details.newRequiredKeyShares, ...councilMembers.value);
+  await backend.emergencyAccess.completeCouncilChange(process.id, signedProcessInfo, keyShares);
+  emit('updated');
+  showSuccess.value = true;
+}
+
+// shares the vault key with exactly the prepared recipients and completes the process. In the same step, the backend replaces the membership with the approved one:
+async function commitPermissionChange(prepared: PreparedPermissionChange) {
   const progress = reactive({ done: 0, total: prepared.usersToGrant.length });
   accessProgress.value = progress;
   try {
-    await backend.vaults.setMembersWithRole(props.vault.id, prepared.membersWithRole);
-
     // existing tokens are replaced; anyone who joined a selected group after the dialog was opened stays pending for a later (manual or automatic) grant:
     const accessGrants: AccessGrant[] = await Promise.all(
       prepared.usersToGrant.map(async u => {
@@ -900,13 +914,11 @@ async function commitPermissionChange(prepared: PreparedPermissionChange) {
         throw new Error('No recipients for the recovered vault.'); // unreachable: the new membership has at least one owner
       }
       const uvfMetadataFile = await prepared.vaultKeys.createMetadataFile(absBackendBaseURL, props.vault);
-      await backend.vaults.replaceUvfMetadata(props.vault.id, props.vault.uvfMetadataFile, uvfMetadataFile, ...accessGrants);
+      await backend.emergencyAccess.completePermissionChange(prepared.processId, prepared.signedProcessInfo, accessGrants, { previousUvfMetadataFile: props.vault.uvfMetadataFile, uvfMetadataFile: uvfMetadataFile });
       await prepared.vaultKeys.pinSeeds(props.vault.id);
-    } else if (accessGrants.length > 0) {
-      await backend.vaults.grantAccess(props.vault.id, ...accessGrants);
+    } else {
+      await backend.emergencyAccess.completePermissionChange(prepared.processId, prepared.signedProcessInfo, accessGrants);
     }
-
-    await backend.emergencyAccess.complete(prepared.processId);
     emit('updated');
     showSuccess.value = true;
   } finally {

@@ -350,6 +350,15 @@ function getJdenticonConfig(type: 'USER' | 'GROUP'): JdenticonConfig {
 // #endregion DTOs
 // #region Services
 
+/**
+ * Computes the digest by which the backend identifies the `vault.uvf` file that a new one is based on.
+ * @param uvfMetadataFile A `vault.uvf` file
+ * @returns The SHA-256 digest of the file (base64url, no padding)
+ */
+async function digestUvfMetadataFile(uvfMetadataFile: string): Promise<string> {
+  return base64urlnopad.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', UTF8.encode(uvfMetadataFile))));
+}
+
 class VaultService {
 
   public async listAccessible(role?: 'MEMBER' | 'OWNER'): Promise<VaultDto[]> {
@@ -479,9 +488,8 @@ class VaultService {
    * @throws {ConflictError} if the stored file is not the one the new one is based on
    */
   public async replaceUvfMetadata(vaultId: string, previousUvfMetadataFile: string, uvfMetadataFile: string, ...grants: AccessGrant[]): Promise<void> {
-    const previousDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', UTF8.encode(previousUvfMetadataFile)));
     const body = {
-      previousUvfMetadataFileDigest: base64urlnopad.encode(previousDigest),
+      previousUvfMetadataFileDigest: await digestUvfMetadataFile(previousUvfMetadataFile),
       uvfMetadataFile: uvfMetadataFile,
       accessTokens: Object.fromEntries(grants.map(grant => [grant.userId, grant.token]))
     };
@@ -827,8 +835,43 @@ class EmergencyAccessService {
     return axiosAuth.post(`/emergency-access/${recoveryProcessId}/recovered-key-shares`, recoveredKeyShare);
   }
 
-  public async complete(recoveryProcessId: string): Promise<void> {
-    return axiosAuth.delete(`/emergency-access/${recoveryProcessId}/complete`);
+  /**
+   * Completes a `CHANGE_PERMISSIONS` recovery process. In one step, the backend replaces the vault's members with the ones stated in the approved process,
+   * stores the access tokens and, for a UVF vault, replaces the `vault.uvf` file together with all previous access tokens.
+   * @param recoveryProcessId The recovery process
+   * @param signedProcessInfo The current user's approval of the process
+   * @param grants The access tokens for users having access under the new permissions
+   * @param uvfMetadata For UVF vaults: the `vault.uvf` file the new one is based on, and the new one
+   * @throws {ForbiddenError} if the process is not approved by enough of its members
+   * @throws {NotFoundError} if the process no longer exists
+   * @throws {ConflictError} if the vault or the users having access have changed in the meantime; nothing has been changed then
+   */
+  public async completePermissionChange(recoveryProcessId: string, signedProcessInfo: string, grants: AccessGrant[], uvfMetadata?: { previousUvfMetadataFile: string, uvfMetadataFile: string }): Promise<void> {
+    const body = {
+      signedProcessInfo: signedProcessInfo,
+      accessTokens: Object.fromEntries(grants.map(grant => [grant.userId, grant.token])),
+      uvfMetadata: uvfMetadata && {
+        previousUvfMetadataFileDigest: await digestUvfMetadataFile(uvfMetadata.previousUvfMetadataFile),
+        uvfMetadataFile: uvfMetadata.uvfMetadataFile
+      }
+    };
+    await axiosAuth.post(`/emergency-access/${recoveryProcessId}/complete-permission-change`, body)
+      .catch((error) => rethrowAndConvertIfExpected(error, 402, 403, 404, 409));
+  }
+
+  /**
+   * Completes a `COUNCIL_CHANGE` recovery process. The backend replaces the vault's emergency key shares and applies the number of required key shares stated in the approved process.
+   * @param recoveryProcessId The recovery process
+   * @param signedProcessInfo The current user's approval of the process
+   * @param emergencyKeyShares The new emergency key shares by council member ID, for exactly the council members stated in the approved process
+   * @throws {ForbiddenError} if the process is not approved by enough of its members
+   * @throws {NotFoundError} if the process no longer exists
+   * @throws {ConflictError} if the key shares are not meant for exactly the approved council; nothing has been changed then
+   */
+  public async completeCouncilChange(recoveryProcessId: string, signedProcessInfo: string, emergencyKeyShares: Record<string, string>): Promise<void> {
+    const body = { signedProcessInfo: signedProcessInfo, emergencyKeyShares: emergencyKeyShares };
+    await axiosAuth.post(`/emergency-access/${recoveryProcessId}/complete-council-change`, body)
+      .catch((error) => rethrowAndConvertIfExpected(error, 403, 404, 409));
   }
 
   public async abort(recoveryProcessId: string): Promise<void> {

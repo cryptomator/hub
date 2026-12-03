@@ -70,13 +70,9 @@ import org.jboss.logging.Logger;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -101,7 +97,6 @@ public class VaultResource {
 	private final Device.Repository deviceRepo;
 	private final Group.Repository groupRepo;
 	private final User.Repository userRepo;
-	private final Authority.Repository authorityRepo;
 	private final EffectiveVaultAccess.Repository effectiveVaultAccessRepo;
 	/**
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
@@ -117,16 +112,16 @@ public class VaultResource {
 	private final HttpServerRequest request; // @RequestScoped bean, injected as a client proxy resolving against the current request
 	private final VaultMembersJoinedBroadcaster vaultMembersJoinedBroadcaster;
 	private final Event<VaultMembersJoined> vaultMembersJoinedEvent;
+	private final VaultService vaultService;
 
 	@Inject
 	@SuppressWarnings("removal")
-	VaultResource(EventLogger eventLogger, AccessToken.Repository accessTokenRepo, Device.Repository deviceRepo, Group.Repository groupRepo, User.Repository userRepo, Authority.Repository authorityRepo, EffectiveVaultAccess.Repository effectiveVaultAccessRepo, LegacyAccessToken.Repository legacyAccessTokenRepo, Vault.Repository vaultRepo, VaultAccess.Repository vaultAccessRepo, JsonWebToken jwt, LicenseHolder license, VaultUnlockMetrics vaultUnlockMetrics, HttpServerRequest request, VaultMembersJoinedBroadcaster vaultMembersJoinedBroadcaster, Event<VaultMembersJoined> vaultMembersJoinedEvent) {
+	VaultResource(EventLogger eventLogger, AccessToken.Repository accessTokenRepo, Device.Repository deviceRepo, Group.Repository groupRepo, User.Repository userRepo, EffectiveVaultAccess.Repository effectiveVaultAccessRepo, LegacyAccessToken.Repository legacyAccessTokenRepo, Vault.Repository vaultRepo, VaultAccess.Repository vaultAccessRepo, JsonWebToken jwt, LicenseHolder license, VaultUnlockMetrics vaultUnlockMetrics, HttpServerRequest request, VaultMembersJoinedBroadcaster vaultMembersJoinedBroadcaster, Event<VaultMembersJoined> vaultMembersJoinedEvent, VaultService vaultService) {
 		this.eventLogger = eventLogger;
 		this.accessTokenRepo = accessTokenRepo;
 		this.deviceRepo = deviceRepo;
 		this.groupRepo = groupRepo;
 		this.userRepo = userRepo;
-		this.authorityRepo = authorityRepo;
 		this.effectiveVaultAccessRepo = effectiveVaultAccessRepo;
 		this.legacyAccessTokenRepo = legacyAccessTokenRepo;
 		this.vaultRepo = vaultRepo;
@@ -137,6 +132,7 @@ public class VaultResource {
 		this.request = request;
 		this.vaultMembersJoinedBroadcaster = vaultMembersJoinedBroadcaster;
 		this.vaultMembersJoinedEvent = vaultMembersJoinedEvent;
+		this.vaultService = vaultService;
 	}
 
 	@GET
@@ -229,7 +225,7 @@ public class VaultResource {
 	@Produces(MediaType.APPLICATION_JSON)
 	@Operation(summary = "list vault members", description = "list all users or groups that this vault has been shared with directly (not inherited via group membership)")
 	@APIResponse(responseCode = "200")
-	@APIResponse(responseCode = "403", description = "not a vault owner")
+	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
 	public List<MemberDto> getDirectMembers(@PathParam("vaultId") UUID vaultId) {
 		return vaultAccessRepo.forVault(vaultId).filter(access -> !(access.getAuthority() instanceof User u) || u.isEnabled()).map(access -> switch (access.getAuthority()) {
 			case User u -> MemberDto.fromEntity(u, access.getRole());
@@ -241,7 +237,7 @@ public class VaultResource {
 	@PUT
 	@Path("/{vaultId}/members")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Operation(summary = "set vault members", description = "replaces all direct vault members with the given ones")
@@ -254,54 +250,7 @@ public class VaultResource {
 		if (vault == null) {
 			throw new NotFoundException("Vault not found.");
 		}
-		var newVaultAccess = authorityRepo.findAllInList(memberRoles.keySet()).map(authority -> {
-			assert memberRoles.containsKey(authority.getId());
-			return VaultAccess.create(vault, authority, memberRoles.get(authority.getId()));
-		}).toList();
-		if (newVaultAccess.isEmpty()) {
-			throw new BadRequestException("No (valid) members given.");
-		}
-		var oldVaultAccess = vaultAccessRepo.forVault(vaultId).toList();
-
-		// determine diff:
-		Set<VaultAccess.Id> newIds = newVaultAccess.stream().map(VaultAccess::getId).collect(Collectors.toSet());
-		Set<VaultAccess.Id> oldIds = oldVaultAccess.stream().map(VaultAccess::getId).collect(Collectors.toSet());
-		Predicate<VaultAccess> isNew = va -> newIds.contains(va.getId());
-		Predicate<VaultAccess> isOld = va -> oldIds.contains(va.getId());
-		Predicate<VaultAccess> hasChangedRole = va -> memberRoles.get(va.getId().authorityId()) != va.getRole();
-		var addedMembers = newVaultAccess.stream()
-				.filter(isOld.negate()).toList();
-		var removedMembers = oldVaultAccess.stream()
-				.filter(isNew.negate()).toList();
-		var updatedMembers = oldVaultAccess.stream()
-				.filter(isNew)
-				.filter(hasChangedRole)
-				.peek(va -> va.setRole(memberRoles.get(va.getId().authorityId())))
-				.toList();
-
-		// resolve group members and simulate new seat count:
-		var effectiveUsers = new HashSet<User>();
-		effectiveUsers.addAll(userRepo.getEffectiveGroupUsers(memberRoles.keySet()));
-		effectiveUsers.addAll(userRepo.streamByIds(memberRoles.keySet()).toList());
-		var newSeatOccupyingUsers = new HashSet<>(effectiveVaultAccessRepo.usersSeatedOnOtherVaults(vaultId).toList()); // initialize with users already having access to other vaults
-		newSeatOccupyingUsers.addAll(effectiveUsers.stream().map(User::getId).toList()); // add all users that will have access to this vault after the operation (avoid double counting by using a set)
-		if (newSeatOccupyingUsers.size() > license.getEntitlements().seats()) {
-			throw new PaymentRequiredException("License seats exceeded. Cannot add more users.");
-		}
-
-		// Audit Log
-		addedMembers.forEach(va -> eventLogger.logVaultMemberAdded(jwt.getSubject(), vaultId, va.getId().authorityId(), va.getRole()));
-		removedMembers.forEach(va -> eventLogger.logVaultMemberRemoved(jwt.getSubject(), vaultId, va.getId().authorityId()));
-		updatedMembers.forEach(va -> eventLogger.logVaultMemberUpdated(jwt.getSubject(), vaultId, va.getId().authorityId(), va.getRole()));
-
-		// replace all:
-		vaultAccessRepo.delete(vaultId, removedMembers.stream().map(VaultAccess::getId).map(VaultAccess.Id::authorityId).toList());
-		vaultAccessRepo.persist(addedMembers);
-		vaultAccessRepo.persist(updatedMembers);
-
-		if (!addedMembers.isEmpty()) {
-			vaultMembersJoinedEvent.fire(new VaultMembersJoined());
-		}
+		vaultService.replaceMembers(vault, memberRoles);
 		return Response.noContent().build();
 	}
 
@@ -309,7 +258,7 @@ public class VaultResource {
 	@PUT
 	@Path("/{vaultId}/users/{userId}")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Produces(MediaType.APPLICATION_JSON)
 	@Operation(summary = "adds a user to this vault or updates her role")
@@ -382,7 +331,7 @@ public class VaultResource {
 	@DELETE
 	@Path("/{vaultId}/authority/{authorityId}")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Produces(MediaType.APPLICATION_JSON)
 	@Operation(summary = "remove a user or group from this vault", description = "revokes the given authority's access rights from this vault. If the given authority is no member, the request is a no-op.")
@@ -400,7 +349,7 @@ public class VaultResource {
 	@GET
 	@Path("/{vaultId}/users-requiring-access-grant")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Produces(MediaType.APPLICATION_JSON)
 	@Operation(summary = "list members requiring access tokens", description = "lists all members, that have permissions but lack an access token")
@@ -422,7 +371,7 @@ public class VaultResource {
 	@Operation(summary = "preview effective users", description = "lists all enabled users with a key pair that would have permissions (directly or via groups) if the direct vault members were replaced with the given ones (same request body as PUT /{vaultId}/members), regardless of whether they already hold an access token; nothing is persisted")
 	@APIResponse(responseCode = "200")
 	@APIResponse(responseCode = "400", description = "invalid members in request body")
-	@APIResponse(responseCode = "403", description = "not a vault owner")
+	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
 	@APIResponse(responseCode = "404", description = "vault not found")
 	public List<MemberDto> previewEffectiveUsers(@PathParam("vaultId") UUID vaultId, @NotEmpty Map<String, @NotNull Role> memberRoles) {
 		if (vaultRepo.findById(vaultId) == null) {
@@ -574,7 +523,7 @@ public class VaultResource {
 	@PUT
 	@Path("/{vaultId}/uvf")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Operation(summary = "replaces the vault.uvf file and all access tokens",
@@ -583,38 +532,14 @@ public class VaultResource {
 	@APIResponse(responseCode = "204", description = "vault.uvf file and access tokens replaced")
 	@APIResponse(responseCode = "400", description = "not a UVF vault")
 	@APIResponse(responseCode = "402", description = "number of users granted access exceeds available license seats")
-	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
+	@APIResponse(responseCode = "403", description = "not a vault owner")
 	@APIResponse(responseCode = "404", description = "vault or at least one user not found")
 	@APIResponse(responseCode = "409", description = "the stored vault.uvf file is not the one the change is based on")
 	public Response replaceUvfMetadata(@PathParam("vaultId") UUID vaultId, @Valid @NotNull UvfMetadataReplacementDto dto) {
 		var vault = vaultRepo.findByIdOptional(vaultId).orElseThrow(NotFoundException::new);
-		if (vault.getFormat() != Vault.Format.UVF || vault.getUvfMetadataFile() == null) {
-			throw new BadRequestException("Not a UVF vault.");
-		}
-		if (!MessageDigest.isEqual(sha256(vault.getUvfMetadataFile()), decodeDigest(dto.previousUvfMetadataFileDigest))) {
-			throw new ClientErrorException("vault.uvf has been changed in the meantime.", Response.Status.CONFLICT);
-		}
-		vault.setUvfMetadataFile(dto.uvfMetadataFile);
-		vaultRepo.persist(vault);
-		accessTokenRepo.deleteByVault(vaultId); // tokens for the previous key material are useless and must not be mistaken for a grant
-		grantAccessTokens(vaultId, dto.accessTokens, false);
+		vaultService.replaceUvfMetadata(vault, dto.previousUvfMetadataFileDigest, dto.uvfMetadataFile);
+		vaultService.grantAccessTokens(vault, dto.accessTokens, false);
 		return Response.noContent().build();
-	}
-
-	private static byte[] sha256(String data) {
-		try {
-			return MessageDigest.getInstance("SHA-256").digest(data.getBytes(StandardCharsets.UTF_8));
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException("SHA-256 is guaranteed to be supported", e);
-		}
-	}
-
-	private static byte[] decodeDigest(String base64url) {
-		try {
-			return Base64.getUrlDecoder().decode(base64url);
-		} catch (IllegalArgumentException e) {
-			throw new BadRequestException("Malformed digest.", e);
-		}
 	}
 
 	/**
@@ -633,16 +558,17 @@ public class VaultResource {
 	@POST
 	@Path("/{vaultId}/access-tokens")
 	@RolesAllowed("user")
-	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
+	@VaultRole(VaultAccess.Role.OWNER) // may throw 403
 	@Transactional
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Operation(summary = "adds user-specific vault keys", description = "Stores one or more user-vaultkey-tuples, as defined in the request body ({user1: token1, user2: token2, ...}).")
 	@APIResponse(responseCode = "200", description = "all keys stored")
 	@APIResponse(responseCode = "402", description = "number of users granted access exceeds available license seats")
-	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
+	@APIResponse(responseCode = "403", description = "not a vault owner")
 	@APIResponse(responseCode = "404", description = "at least one user has not been found")
 	public Response grantAccess(@PathParam("vaultId") UUID vaultId, @NotEmpty Map<@ValidId String, @ValidJWE String> tokens) {
-		grantAccessTokens(vaultId, tokens, false);
+		var vault = vaultRepo.findById(vaultId); // should always be found, since @VaultRole filter would have triggered
+		vaultService.grantAccessTokens(vault, tokens, false);
 		return Response.ok().build();
 	}
 
@@ -673,38 +599,9 @@ public class VaultResource {
 			throw new BadRequestException("User(s) not awaiting an automatic access grant for this vault: " + notWaiting);
 		}
 
-		grantAccessTokens(vaultId, tokens, true);
-		return Response.ok().build();
-	}
-
-	/**
-	 * Persists access tokens for the given users, recording each grant in the audit log.
-	 *
-	 * @param vaultId   the vault to grant access to
-	 * @param tokens    map from user id to the per-user-encrypted vault key
-	 * @param automatic whether the grant is performed by the automatic access grant flow (recorded in the audit log)
-	 * @throws PaymentRequiredException if the grant would exceed the available license seats
-	 */
-	private void grantAccessTokens(UUID vaultId, Map<String, String> tokens, boolean automatic) {
-		long occupiedSeats = effectiveVaultAccessRepo.countSeatOccupyingUsers();
-		long usersWithoutSeat = tokens.size() - effectiveVaultAccessRepo.countSeatsOccupiedByUsers(tokens.keySet().stream().toList());
-		if (occupiedSeats + usersWithoutSeat > license.getEntitlements().seats()) {
-			throw new PaymentRequiredException("Number of effective vault users greater than or equal to the available license seats");
-		}
-
 		var vault = vaultRepo.findById(vaultId); // should always be found, since @VaultRole filter would have triggered
-		for (var entry : tokens.entrySet()) {
-			var userId = entry.getKey();
-			var token = accessTokenRepo.findById(new AccessToken.AccessId(userId, vaultId));
-			if (token == null) {
-				token = new AccessToken();
-				token.setVault(vault);
-				token.setUser(userRepo.findByIdOptional(userId).orElseThrow(NotFoundException::new));
-			}
-			token.setVaultKey(entry.getValue());
-			accessTokenRepo.persist(token);
-			eventLogger.logVaultAccessGranted(jwt.getSubject(), vaultId, userId, automatic);
-		}
+		vaultService.grantAccessTokens(vault, tokens, true);
+		return Response.ok().build();
 	}
 
 	@GET
@@ -758,7 +655,7 @@ public class VaultResource {
 	@PUT
 	@Path("/{vaultId}")
 	@RolesAllowed("user") // general authentication. VaultRole filter will check for specific access rights
-	@VaultRole(value = VaultAccess.Role.OWNER, onMissingVault = @VaultRole.OnMissingVault(value = VaultRole.OnMissingVault.Action.REQUIRE_REALM_ROLE, realmRole = RealmRole.CREATE_VAULTS), bypassForEmergencyAccess = true)
+	@VaultRole(value = VaultAccess.Role.OWNER, onMissingVault = @VaultRole.OnMissingVault(value = VaultRole.OnMissingVault.Action.REQUIRE_REALM_ROLE, realmRole = RealmRole.CREATE_VAULTS))
 	@Consumes(MediaType.APPLICATION_JSON)
 	@Produces(MediaType.APPLICATION_JSON)
 	@Transactional
@@ -792,20 +689,7 @@ public class VaultResource {
 		// set regardless of whether vault is new or existing:
 		vault.setName(vaultDto.name);
 		vault.setDescription(vaultDto.description);
-		var oldEmergencyKeyShares = vault.getEmergencyKeyShares().values();
-		vault.setRequiredEmergencyKeyShares(vaultDto.requiredEmergencyKeyShares);
-		vault.setEmergencyKeyShares(vaultDto.emergencyKeyShares);
-
-		vaultRepo.persistAndFlush(vault); // trigger PersistenceException before we continue with
-
-		// does this request update emergency key shares?
-		if (!oldEmergencyKeyShares.containsAll(vaultDto.emergencyKeyShares.values())) {
-			var emergencyAccessCouncilMembers = String.join("\", \"", vaultDto.emergencyKeyShares.keySet());
-			var settings = """
-					{ "requiredEmergencyKeyShares": %d, "emergencyCouncilMemberIds": ["%s"] }
-					""".formatted(vaultDto.requiredEmergencyKeyShares, emergencyAccessCouncilMembers);
-			eventLogger.logEmergencyAccessSetup(vault.getId(), currentUser.getId(), settings, request.remoteAddress().hostAddress());
-		}
+		vaultService.replaceEmergencyKeyShares(vault, vaultDto.requiredEmergencyKeyShares, vaultDto.emergencyKeyShares); // flushes the vault
 
 		if (existingVault.isEmpty()) {
 			eventLogger.logVaultCreated(currentUser.getId(), vault.getId(), vault.getName(), vault.getDescription());

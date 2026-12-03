@@ -594,6 +594,31 @@ public class VaultResourceIT {
 					.body("creationTime", not("2222-11-11T11:11:11Z"))
 					.body("format", equalTo("UVF"))
 					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
+			verify(eventLogger, never()).logEmergencyAccessSetup(any(), any(), any(), any());
+		}
+
+		@ParameterizedTest(name = "{0}")
+		@Order(3)
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 200 and records an emergency access setup only if there are new emergency key shares")
+		@CsvSource(value = {"new key shares, 1", "unchanged key shares, 0"})
+		void testUpdateEmergencyKeyShares(String scenario, int expectedSetupEvents) {
+			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100003333");
+			// not a VaultDto, as the order of the council members must be defined:
+			var body = """
+					{
+						"id": "7E57C0DE-0000-4000-8000-000100003333", "name": "VaultUpdated", "description": "Vault updated.", "archived": false,
+						"requiredEmergencyKeyShares": 2,
+						"emergencyKeyShares": {"user1": "jwe.jwe.jwe.emergency3.user1", "user2": "jwe.jwe.jwe.emergency3.user2"}
+					}
+					""";
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100003333")
+					.then().statusCode(200)
+					.body("requiredEmergencyKeyShares", is(2))
+					.body("emergencyKeyShares.user1", equalTo("jwe.jwe.jwe.emergency3.user1"))
+					.body("emergencyKeyShares.user2", equalTo("jwe.jwe.jwe.emergency3.user2"));
+			verify(eventLogger, times(expectedSetupEvents)).logEmergencyAccessSetup(eq(uuid), eq("user1"), contains("\"requiredEmergencyKeyShares\": 2, \"emergencyCouncilMemberIds\": [\"user1\", \"user2\"]"), any());
 		}
 
 	}
@@ -1120,6 +1145,23 @@ public class VaultResourceIT {
 
 		@Test
 		@Order(17)
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100002222/members returns 400 and changes nothing if none of the given members exists")
+		void setMembersNoneExisting() {
+			given().when().contentType(ContentType.JSON).body("""
+							{
+								"nonExistingUser": "OWNER",
+								"nonExistingGroup": "MEMBER"
+							}
+							""").put("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(400);
+
+			given().when().get("/vaults/{vaultId}/members", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(200)
+					.body("id", hasItems("group1", "group2"));
+		}
+
+		@Test
+		@Order(17)
 		@DisplayName("POST /vaults/7E57C0DE-0000-4000-8000-BADBADBADBAD/effective-users/preview returns 403 - not owning a nonexisting vault")
 		void previewEffectiveUsersUnknownVault() {
 			given().when().contentType(ContentType.JSON).body("""
@@ -1519,6 +1561,72 @@ public class VaultResourceIT {
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100005555")
+					.then().statusCode(403);
+		}
+
+	}
+
+	@Nested
+	@DisplayName("As emergency access council member user2, who is no vault owner")
+	@TestSecurity(user = "User Name 2", roles = {"user"})
+	@OidcSecurity(claims = {
+			@Claim(key = "sub", value = "user2")
+	})
+	class AsCouncilMemberUser2 {
+
+		private static final String VAULT_ID = "7E57C0DE-0000-4000-8000-000100001111";
+
+		@BeforeEach
+		void setup() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						INSERT INTO "emergency_key_shares" ("vault_id", "council_member_id", "emergency_key_share")
+						VALUES ('%s', 'user2', 'jwe.jwe.jwe.emergency.user2');
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		@AfterEach
+		void teardown() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						DELETE FROM "emergency_key_shares" WHERE "vault_id" = '%s' AND "council_member_id" = 'user2';
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		@Test
+		@DisplayName("GET /vaults/7E57C0DE-0000-4000-8000-000100001111/members returns 200")
+		void testGetMembers() {
+			when().get("/vaults/{vaultId}/members", VAULT_ID)
+					.then().statusCode(200)
+					.body("id", hasItems("user1", "user2"));
+		}
+
+		@Test
+		@DisplayName("POST /vaults/7E57C0DE-0000-4000-8000-000100001111/effective-users/preview returns 200")
+		void testPreviewEffectiveUsers() {
+			given().contentType(ContentType.JSON).body(Map.of("user1", "OWNER"))
+					.when().post("/vaults/{vaultId}/effective-users/preview", VAULT_ID)
+					.then().statusCode(200)
+					.body("id", hasItems("user1"));
+		}
+
+		// a single council member must not change the vault, this takes a recovery process approved by the required number of council members
+		@ParameterizedTest(name = "{0} {1}")
+		@DisplayName("owner-only endpoints changing the vault (or not needed for emergency access) return 403")
+		@CsvSource(delimiter = '|', value = {
+				"PUT    | /vaults/{vaultId}/members                       | {\"user2\": \"OWNER\"}",
+				"PUT    | /vaults/{vaultId}/users/user2?role=OWNER        | {}",
+				"DELETE | /vaults/{vaultId}/authority/user1               | {}",
+				"GET    | /vaults/{vaultId}/users-requiring-access-grant  | {}",
+				"PUT    | /vaults/{vaultId}/uvf                           | {\"previousUvfMetadataFileDigest\": \"digest\", \"uvfMetadataFile\": \"file\", \"accessTokens\": {\"user2\": \"jwe.jwe.jwe.vault1.user2\"}}",
+				"POST   | /vaults/{vaultId}/access-tokens                 | {\"user2\": \"jwe.jwe.jwe.vault1.user2\"}",
+				"PUT    | /vaults/{vaultId}                               | {\"id\": \"7E57C0DE-0000-4000-8000-000100001111\", \"name\": \"Vault 1\", \"archived\": false, \"requiredEmergencyKeyShares\": 1, \"emergencyKeyShares\": {\"user2\": \"jwe.jwe.jwe.emergency.user2\"}}",
+		})
+		void testChangesAreForbidden(String method, String path, String body) {
+			given().contentType(ContentType.JSON).body(body)
+					.when().request(method, path, VAULT_ID)
 					.then().statusCode(403);
 		}
 

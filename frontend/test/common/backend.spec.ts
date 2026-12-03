@@ -1,16 +1,75 @@
 import { AxiosError, AxiosResponse } from 'axios';
-import { describe, expect, it, vi } from 'vitest';
-import { asError, LicenseUserInfoDto, NotFoundError } from '../../src/common/backend';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import backend, { asError, axiosAuth, ConflictError, ForbiddenError, LicenseUserInfoDto, NotFoundError, PaymentRequiredError } from '../../src/common/backend';
 
 vi.mock('../../src/common/auth', () => ({ default: Promise.resolve({}) }));
 vi.mock('../../src/common/config', () => ({ default: {}, backendBaseURL: '/api/' }));
 
-describe('asError', () => {
-  function axiosError(data: unknown, status = 500): AxiosError {
-    const response = { data: data, status } as AxiosResponse;
-    return new AxiosError(`Request failed with status code ${status}`, AxiosError.ERR_BAD_RESPONSE, undefined, undefined, response);
-  }
+function axiosError(data: unknown, status = 500): AxiosError {
+  const response = { data: data, status } as AxiosResponse;
+  return new AxiosError(`Request failed with status code ${status}`, AxiosError.ERR_BAD_RESPONSE, undefined, undefined, response);
+}
 
+describe('EmergencyAccessService', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('completePermissionChange()', () => {
+    it('sends the approval, the access tokens by user and the digest of the previous vault.uvf', async () => {
+      const post = vi.spyOn(axiosAuth, 'post').mockResolvedValue({ data: undefined });
+
+      await backend.emergencyAccess.completePermissionChange('process1', 'signed.process.info', [{ userId: 'user1', token: 'jwe1' }, { userId: 'user2', token: 'jwe2' }], { previousUvfMetadataFile: 'abc', uvfMetadataFile: 'new' });
+
+      expect(post).toHaveBeenCalledExactlyOnceWith('/emergency-access/process1/complete-permission-change', {
+        signedProcessInfo: 'signed.process.info',
+        accessTokens: { user1: 'jwe1', user2: 'jwe2' },
+        uvfMetadata: { previousUvfMetadataFileDigest: 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0', uvfMetadataFile: 'new' } // SHA-256 test vector for "abc"
+      });
+    });
+
+    it('sends no UVF metadata for a vault without a vault.uvf', async () => {
+      const post = vi.spyOn(axiosAuth, 'post').mockResolvedValue({ data: undefined });
+
+      await backend.emergencyAccess.completePermissionChange('process1', 'signed.process.info', []);
+
+      expect(post).toHaveBeenCalledExactlyOnceWith('/emergency-access/process1/complete-permission-change', { signedProcessInfo: 'signed.process.info', accessTokens: {}, uvfMetadata: undefined });
+    });
+
+    it.each([
+      [402, PaymentRequiredError],
+      [403, ForbiddenError],
+      [404, NotFoundError],
+      [409, ConflictError]
+    ])('maps status %i to a specific error', async (status, expectedError) => {
+      vi.spyOn(axiosAuth, 'post').mockRejectedValue(axiosError('', status));
+
+      await expect(backend.emergencyAccess.completePermissionChange('process1', 'signed.process.info', [])).rejects.toBeInstanceOf(expectedError);
+    });
+  });
+
+  describe('completeCouncilChange()', () => {
+    it('sends the approval and the key shares by council member', async () => {
+      const post = vi.spyOn(axiosAuth, 'post').mockResolvedValue({ data: undefined });
+
+      await backend.emergencyAccess.completeCouncilChange('process1', 'signed.process.info', { user1: 'share1', user2: 'share2' });
+
+      expect(post).toHaveBeenCalledExactlyOnceWith('/emergency-access/process1/complete-council-change', { signedProcessInfo: 'signed.process.info', emergencyKeyShares: { user1: 'share1', user2: 'share2' } });
+    });
+
+    it.each([
+      [403, ForbiddenError],
+      [404, NotFoundError],
+      [409, ConflictError]
+    ])('maps status %i to a specific error', async (status, expectedError) => {
+      vi.spyOn(axiosAuth, 'post').mockRejectedValue(axiosError('', status));
+
+      await expect(backend.emergencyAccess.completeCouncilChange('process1', 'signed.process.info', { user1: 'share1' })).rejects.toBeInstanceOf(expectedError);
+    });
+  });
+});
+
+describe('asError', () => {
   it('maps empty-body 404 to NotFoundError', () => {
     const error = axiosError('', 404);
 
