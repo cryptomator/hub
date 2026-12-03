@@ -24,12 +24,14 @@
       </div>
     </div>
 
-    <div v-if="vaultRole == 'OWNER' && !vaultRecoveryRequired" class="space-y-8">
+    <!-- One flex column for both member sections (which are `contents`): everything but the two lists keeps its size. A list of two or more rows takes an equal share of the free height
+         (at most its own height, at least 100px) and scrolls if it does not fit. It spans the full panel width, which keeps the scrollbar at the edge. A shorter list keeps its size. -->
+    <div v-if="vaultRole == 'OWNER' && !vaultRecoveryRequired" class="flex-1 flex flex-col">
       <!-- the vault itself loaded, but (some of) the owner data did not -->
-      <FetchError v-if="onFetchError" :error="onFetchError" :retry="allowRetryFetch ? fetchData : undefined" />
+      <FetchError v-if="onFetchError" class="mb-8" :error="onFetchError" :retry="allowRetryFetch ? fetchData : undefined" />
 
       <!-- the vault's metadata lacks key material this browser has seen before -->
-      <div v-if="vaultRollbackDetected" class="rounded-md bg-red-50 p-4" role="alert">
+      <div v-if="vaultRollbackDetected" class="mb-8 rounded-md bg-red-50 p-4" role="alert">
         <div class="flex">
           <div class="shrink-0">
             <ExclamationTriangleIcon class="h-5 w-5 text-red-400" aria-hidden="true" />
@@ -41,11 +43,12 @@
         </div>
       </div>
 
-      <div>
+      <!-- Confirmed Members Section -->
+      <section class="contents">
         <h3 class="font-medium text-gray-900">{{ t('vaultDetails.confirmedMembers.title') }}</h3>
         <!-- rows present when the list appears stay still; rows added later (just granted) play animate-granted (1800 ms incl. delay); removed rows leave at once -->
-        <TransitionGroup v-if="confirmedMembers.length > 0" tag="ul" class="mt-2 divide-y divide-gray-100" enter-active-class="[&>div]:animate-granted motion-reduce:[&>div]:animate-none" :duration="{ enter: 1800, leave: 0 }">
-          <li v-for="member in confirmedMembers" :key="member.id" class="py-3 flex flex-col">
+        <TransitionGroup v-if="confirmedMembers.length > 0" tag="ul" class="mt-2" :class="{ 'grow basis-0 min-h-25 max-h-max overflow-y-auto -mx-4 px-4 sm:-mx-6 sm:px-6': confirmedMembers.length > 1 }" enter-active-class="[&>div]:animate-granted motion-reduce:[&>div]:animate-none" :duration="{ enter: 1800, leave: 0 }">
+          <li v-for="member in confirmedMembers" :key="member.id" class="py-3 flex flex-col not-first:border-t border-gray-100">
             <div class="-mx-2 px-2 flex items-center gap-4 rounded-md" :title="member.name">
               <img :src="member.pictureUrl" alt="" class="w-8 h-8 shrink-0 rounded-full" />
               <div class="min-w-0 flex-1">
@@ -60,12 +63,13 @@
             </p>
           </li>
         </TransitionGroup>
-      </div>
+      </section>
 
-      <div v-if="canAddMembers">
-        <h3 v-if="hasUnconfirmed" class="font-medium text-gray-900">{{ t('vaultDetails.unconfirmedMembers.title') }}</h3>
-        <ul class="mt-2 divide-y divide-gray-100">
-          <li v-for="unconfirmed in unconfirmedMembers" :key="unconfirmed.member.id" class="py-3 flex flex-col">
+      <!-- Unconfirmed Members Section -->
+      <section v-if="canAddMembers" class="contents">
+        <h3 v-if="hasUnconfirmed" class="mt-8 mb-2 font-medium text-gray-900">{{ t('vaultDetails.unconfirmedMembers.title') }}</h3>
+        <ul v-if="unconfirmedRowCount > 0" :class="{ 'grow basis-0 min-h-25 max-h-max overflow-y-auto -mx-4 px-4 sm:-mx-6 sm:px-6': unconfirmedRowCount > 1 }">
+          <li v-for="unconfirmed in unconfirmedMembers" :key="unconfirmed.member.id" class="py-3 flex flex-col not-first:border-t border-gray-100">
             <div class="flex items-center gap-4">
               <img :src="unconfirmed.member.pictureUrl" alt="" class="w-8 h-8 shrink-0 rounded-full" :class="{ 'opacity-60': unconfirmed.waitingForSetup }" />
               <div class="min-w-0 flex-1">
@@ -86,7 +90,7 @@
               {{ t('common.unexpectedError', [onUpdateVaultMembershipError[unconfirmed.member.id].message]) }}
             </p>
           </li>
-          <li v-for="group in unconfirmedGroups" :key="group.id" class="py-3 flex flex-col">
+          <li v-for="group in unconfirmedGroups" :key="group.id" class="py-3 flex flex-col not-first:border-t border-gray-100">
             <div class="flex items-center gap-4">
               <img :src="group.pictureUrl" alt="" class="w-8 h-8 shrink-0 rounded-full" />
               <div class="min-w-0 flex-1">
@@ -101,38 +105,39 @@
               {{ t('common.unexpectedError', [onUpdateVaultMembershipError[group.id].message]) }}
             </p>
           </li>
-          <li class="py-3 flex flex-col">
-            <div class="flex items-center gap-4">
-              <label :for="addMemberInputId" class="shrink-0">
-                <img v-if="addPreview?.pictureUrl" :src="addPreview.pictureUrl" alt="" class="w-8 h-8 rounded-full" />
-                <span v-else class="w-8 h-8 rounded-full border-2 border-dashed border-gray-300 flex items-center justify-center text-gray-400">
-                  <PlusIcon class="h-4 w-4" aria-hidden="true" />
-                </span>
-                <span class="sr-only">{{ t('vaultDetails.unconfirmedMembers.searchLabel') }}</span>
-              </label>
-              <div class="min-w-0 flex-1">
-                <SearchInputGroup :place-holder="t('vaultDetails.unconfirmedMembers.searchLabel')" :auto-focus="false" :show-icon="false" :input-id="addMemberInputId" :on-search="searchAuthority" @action="addAuthority" @highlight="item => addPreview = item" />
-              </div>
-            </div>
-            <div v-if="onAddUserError">
-              <p v-if="onAddUserError instanceof PaymentRequiredError" class="text-sm text-red-900 text-right mt-1">
-                {{ t('vaultDetails.error.licenseViolated') }}
-              </p>
-              <p v-else class="text-sm text-red-900 text-right mt-1">
-                {{ t('common.unexpectedError', [onAddUserError.message]) }}
-              </p>
-            </div>
-          </li>
         </ul>
+        <div class="py-3 flex flex-col border-t border-gray-100">
+          <div class="flex items-center gap-4">
+            <label :for="addMemberInputId" class="shrink-0">
+              <img v-if="addPreview?.pictureUrl" :src="addPreview.pictureUrl" alt="" class="w-8 h-8 rounded-full" />
+              <span v-else class="w-8 h-8 rounded-full border-2 border-dashed border-gray-300 flex items-center justify-center text-gray-400">
+                <PlusIcon class="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span class="sr-only">{{ t('vaultDetails.unconfirmedMembers.searchLabel') }}</span>
+            </label>
+            <div class="min-w-0 flex-1">
+              <SearchInputGroup :place-holder="t('vaultDetails.unconfirmedMembers.searchLabel')" :auto-focus="false" :show-icon="false" :input-id="addMemberInputId" :on-search="searchAuthority" @action="addAuthority" @highlight="item => addPreview = item" />
+            </div>
+          </div>
+          <div v-if="onAddUserError">
+            <p v-if="onAddUserError instanceof PaymentRequiredError" class="text-sm text-red-900 text-right mt-1">
+              {{ t('vaultDetails.error.licenseViolated') }}
+            </p>
+            <p v-else class="text-sm text-red-900 text-right mt-1">
+              {{ t('common.unexpectedError', [onAddUserError.message]) }}
+            </p>
+          </div>
+        </div>
         <div v-if="canConfirm" class="mt-3 flex sm:justify-end">
           <button type="button" class="w-full shrink-0 bg-primary py-2 px-3 border border-transparent rounded-md shadow-xs text-sm font-medium text-white tabular-nums hover:bg-primary-d1 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary sm:w-auto sm:py-1.5" @click="showGrantPermissionDialog()">
             {{ t('vaultDetails.unconfirmedMembers.confirm', [membersRequiringAccessGrant.length]) }}
           </button>
         </div>
-      </div>
+      </section>
     </div>
 
-    <div v-if="hasActions" class="mt-auto">
+    <!-- Actions Section -->
+    <section v-if="hasActions" class="mt-auto">
       <h3 class="font-medium text-gray-900">{{ t('vaultDetails.actions.title') }}</h3>
 
       <!-- required legacy migration stuff, otherwise there is no owner -->
@@ -198,7 +203,7 @@
           </div>
         </li>
       </ul>
-    </div>
+    </section>
 
     <p v-if="onClaimOwnershipError" class="text-sm text-red-900 text-right mt-1">
       {{ t('common.unexpectedError', [onClaimOwnershipError.message]) }}
@@ -347,8 +352,9 @@ const confirmedMembers = computed(() => {
   return Object.values(members.value).filter(m => !unconfirmedIds.has(m.id) && !onlyUnconfirmedGroupIds.value.has(m.id));
 });
 const canConfirm = computed(() => canUpdatePermissions.value && membersRequiringAccessGrant.value.length > 0);
+const unconfirmedRowCount = computed(() => unconfirmedMembers.value.length + unconfirmedGroups.value.length);
 // the confirm button may also cover users not listed, e.g. group members who completed setup after the group counts were loaded
-const hasUnconfirmed = computed(() => unconfirmedMembers.value.length > 0 || unconfirmedGroups.value.length > 0 || canConfirm.value);
+const hasUnconfirmed = computed(() => unconfirmedRowCount.value > 0 || canConfirm.value);
 const addPreview = ref<AuthorityDto>();
 const addMemberInputId = useId();
 
