@@ -5,9 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/cryptomator/hub/compare/2.2.0...HEAD)
+## [Unreleased](https://github.com/cryptomator/hub/compare/2.2.1...HEAD)
 
 No changes yet.
+
+## [2.2.1](https://github.com/cryptomator/hub/compare/2.2.0...2.21) 2026-01-03
+
+### Security
+
+- Emergency access council members were able to add/remove vault members and change vault settings ([GHSA-j7xr-f636-9g3j](https://github.com/cryptomator/hub/security/advisories/GHSA-j7xr-f636-9g3j))
+
+### Added
+
+- Add `.env` file template for Docker Compose ([#518(https://github.com/cryptomator/hub/pull/518))
+
+### Changed
+
+- Updated scroll behaviour of vault details panel
+
+### Fixed
+
+- UVF: `vault.uvf` not updated during key rotation
 
 ## [2.2.0](https://github.com/cryptomator/hub/compare/2.1.5...2.2.0) (2026-01-12)
 
