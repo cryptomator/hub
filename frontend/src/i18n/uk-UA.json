@@ -249,7 +249,7 @@
   "deviceType.desktop": "Комп’ютер",
   "deviceType.mobile": "Мобільний пристрій",
   "downloadVaultTemplateDialog.title": "Завантажити шаблон сховища «{0}»",
-  "downloadVaultTemplateDialog.description": "Розпакуйте ZIP-архів у місце, доступне для вашої команди, наприклад у спільну хмарну теку.",
+  "downloadVaultTemplateDialog.description": "Розпакуйте ZIP-архів у місце, доступне для вашої команди, наприклад у спільну хмарну папку.",
   "emergencyAccess.requiredKeyShares": "Необхідна кількість часток ключа",
   "emergencyAccess.processCouncil": "Обробити раду",
   "emergencyAccess.status.added": "Додано",
