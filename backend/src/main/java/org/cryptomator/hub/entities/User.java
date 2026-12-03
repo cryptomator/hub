@@ -102,6 +102,7 @@ public class User extends Authority {
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	@OneToMany(mappedBy = "owner", orphanRemoval = true, fetch = FetchType.LAZY)
 	private Set<LegacyDevice> legacyDevices = new HashSet<>();
 
@@ -217,6 +218,7 @@ public class User extends Authority {
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	public Set<LegacyDevice> getLegacyDevices() {
 		return legacyDevices;
 	}

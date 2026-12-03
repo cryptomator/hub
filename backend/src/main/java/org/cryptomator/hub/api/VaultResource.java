@@ -107,6 +107,7 @@ public class VaultResource {
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	private final LegacyAccessToken.Repository legacyAccessTokenRepo;
 	private final Vault.Repository vaultRepo;
 	private final VaultAccess.Repository vaultAccessRepo;
@@ -118,7 +119,7 @@ public class VaultResource {
 	private final Event<VaultMembersJoined> vaultMembersJoinedEvent;
 
 	@Inject
-	@SuppressWarnings("deprecation")
+	@SuppressWarnings("removal")
 	VaultResource(EventLogger eventLogger, AccessToken.Repository accessTokenRepo, Device.Repository deviceRepo, Group.Repository groupRepo, User.Repository userRepo, Authority.Repository authorityRepo, EffectiveVaultAccess.Repository effectiveVaultAccessRepo, LegacyAccessToken.Repository legacyAccessTokenRepo, Vault.Repository vaultRepo, VaultAccess.Repository vaultAccessRepo, JsonWebToken jwt, LicenseHolder license, VaultUnlockMetrics vaultUnlockMetrics, HttpServerRequest request, VaultMembersJoinedBroadcaster vaultMembersJoinedBroadcaster, Event<VaultMembersJoined> vaultMembersJoinedEvent) {
 		this.eventLogger = eventLogger;
 		this.accessTokenRepo = accessTokenRepo;
