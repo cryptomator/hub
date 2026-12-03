@@ -8,5 +8,5 @@ Hub consists of three services: the Hub application itself, [Keycloak](https://w
 | Run Hub in production on a single Docker host | [`compose/prod/`](compose/prod/README.md) |
 | Run Hub in production on Kubernetes | [`helm/prod/`](helm/prod/README.md) |
 | Connect Hub to a Keycloak I already operate | [`helm/existing-keycloak/`](helm/existing-keycloak/README.md) |
-| Develop Hub and run a locally built image against the dev realm | [`compose/dev/`](compose/dev/README.md) |
+| Develop Hub (backing services for `quarkus:dev`) or run a locally built image against the dev realm | [`compose/dev/`](compose/dev/README.md) |
 | Develop the Helm chart or test a locally built image on Kubernetes | [`helm/dev/`](helm/dev/README.md) |
