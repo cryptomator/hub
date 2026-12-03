@@ -6,7 +6,7 @@ ENV KC_DB=postgres
 RUN /opt/keycloak/bin/kc.sh build
 
 # this block is required because curl isn't in the keycloak image anymore, but is needed for the Docker Compose health check.
-FROM registry.access.redhat.com/ubi9:9.8@sha256:8bf0e8f20737e9c8a68c8a498299e9504ab397b1b1f2837acb2fef12ec698f0e AS ubi-micro-build
+FROM registry.access.redhat.com/ubi9:9.9@sha256:7e9e550cff08de263c70e4808b5d93d3cc9efd371e23e5ef2700919896696609 AS ubi-micro-build
 RUN mkdir -p /mnt/rootfs
 RUN dnf install --installroot /mnt/rootfs curl --releasever 9 --setopt install_weak_deps=false --nodocs -y; dnf --installroot /mnt/rootfs clean all
 
