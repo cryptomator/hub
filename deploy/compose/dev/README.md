@@ -16,7 +16,7 @@ Keycloak's admin console is at <http://localhost:8180> (`admin` / `admin`), dev 
 
 Nothing to do: `./mvnw quarkus:dev` (in `backend/`) starts the backing services via [Quarkus Compose Dev Services](https://quarkus.io/guides/compose-dev-services), wires Hub up to them and leaves them running on exit, so the next start is fast and reuses them. Quarkus discovers a service by its image name (`postgres`, `keycloak`) and published container port, so keep both when editing the file. Further services can be layered on top by appending more files (e.g. a `compose.services.<name>.yaml`) to `%dev.quarkus.compose.devservices.files`.
 
-Because the services keep running, Hub's data and Keycloak's realm are kept across restarts; the realm file is only imported into an empty database. To stop the services, run `docker compose -p quarkus-devservices-hub-backend down`; add `-v` to also delete the data and start over. The `-p` is required because Quarkus runs the services under its own project name instead of the directory-derived `dev`.
+Because the services keep running, Hub's data and Keycloak's realm are kept across restarts; the realm file is only imported into an empty database. To stop the services, run `docker compose -p cryptomator-hub-dev down`; add `-v` to also delete the data and start over. The `-p` is required because Quarkus runs the services under the project name set in `application.properties` (`quarkus.compose.devservices.project-name`) instead of the directory-derived `dev`.
 
 ## With a locally built Hub image
 
