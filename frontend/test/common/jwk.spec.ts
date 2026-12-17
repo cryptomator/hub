@@ -1,7 +1,9 @@
 import { base64urlnopad } from '@scure/base';
 import { describe, expect, it } from 'vitest';
-import { AkpJwk, HpkePrivateKey, HpkePublicKey } from '../../src/common/jwk';
+import { AkpJwk, HpkePrivateKey, HpkePublicKey, SignaturePrivateKey, SignaturePublicKey } from '../../src/common/jwk';
+import { UTF8 } from '../../src/common/util';
 import { XWing } from '../../src/common/xwing';
+import compositeSigFixture from './compositesig.vectors.json';
 import vectors from './hpke9.vectors.json';
 
 describe('AKP JWK', () => {
@@ -112,6 +114,85 @@ describe('AKP JWK', () => {
     // a key published for Integrated Encryption (HPKE-9) must not be used for Key Encryption
     it.each(['HPKE-9', 'HPKE-90', 'HPKE-9-KE-', 'hpke-9-ke', 'HPKE-0-KE', 'ECDH-ES+A256KW', ''])('fromJwk() rejects alg "%s"', (alg) => {
       expect(() => HpkePublicKey.fromJwk(jwk({ alg: alg }))).toThrow('Unsupported AKP algorithm');
+    });
+  });
+
+  // the JWK and JWS from draft-ietf-jose-pq-composite-sigs, Appendix A.1
+  describe('Signature keys', () => {
+    const vector = compositeSigFixture.vector;
+    const { kid, ...privateSigJwk } = vector.jwk;
+    const { priv, ...publicSigJwk } = privateSigJwk;
+    const [encodedHeader, encodedPayload, encodedSignature] = vector.jws.split('.');
+    const message = UTF8.encode(encodedHeader + '.' + encodedPayload);
+
+    it('SignaturePrivateKey.fromJwk() parses a private JWK, whose "priv" belongs to "pub"', async () => {
+      const key = await SignaturePrivateKey.fromJwk(vector.jwk);
+
+      expect(key.alg).toBe(vector.jwk.alg);
+      expect(key.toJwk()).toEqual(privateSigJwk);
+      expect(key.publicKey.toJwk()).toEqual(publicSigJwk);
+    });
+
+    it('SignaturePublicKey.fromJwk() ignores private key material', async () => {
+      const key = await SignaturePublicKey.fromJwk(vector.jwk);
+
+      expect(key.alg).toBe(vector.jwk.alg);
+      expect(key.toJwk()).toEqual(publicSigJwk);
+    });
+
+    it('thumbprint() computes the RFC 7638 thumbprint, which the test vector uses as "kid"', async () => {
+      const thumbprint = await (await SignaturePublicKey.fromJwk(publicSigJwk)).thumbprint();
+
+      expect(base64urlnopad.encode(thumbprint)).toBe(kid);
+    });
+
+    it('verify() accepts the signature of the JWS', async () => {
+      const key = await SignaturePublicKey.fromJwk(publicSigJwk);
+
+      expect(await key.verify(message, base64urlnopad.decode(encodedSignature))).toBe(true);
+      expect(await key.verify(UTF8.encode(encodedHeader + '.'), base64urlnopad.decode(encodedSignature))).toBe(false);
+    });
+
+    it('generate() creates distinct key pairs, which survive a JWK round trip', async () => {
+      const key = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+      const otherKey = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+      const restored = await SignaturePrivateKey.fromJwk(JSON.parse(JSON.stringify(key.toJwk())));
+      const restoredPublicKey = await SignaturePublicKey.fromJwk(JSON.parse(JSON.stringify(key.publicKey.toJwk())));
+
+      expect(key.publicKey.equals(otherKey.publicKey)).toBe(false);
+      expect(restored.publicKey.equals(key.publicKey)).toBe(true);
+      expect(await restoredPublicKey.verify(message, await restored.sign(message))).toBe(true);
+      expect(await otherKey.publicKey.verify(message, await restored.sign(message))).toBe(false);
+    });
+
+    it('destroy() wipes the private key', async () => {
+      const key = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+
+      key.destroy();
+
+      expect(base64urlnopad.decode(key.toJwk().priv!).every(b => b === 0x00)).toBe(true);
+      expect(await key.publicKey.verify(message, await key.sign(message))).toBe(false);
+    });
+
+    it('SignaturePrivateKey.fromJwk() rejects a public JWK', async () => {
+      await expect(SignaturePrivateKey.fromJwk(publicSigJwk)).rejects.toThrow('JWK contains no private key material');
+    });
+
+    it('SignaturePrivateKey.fromJwk() rejects a "pub" of another key pair (RFC 9964, Section 7.4)', async () => {
+      const otherKey = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+      const inconsistentJwk = { ...privateSigJwk, pub: otherKey.publicKey.toJwk().pub };
+
+      await expect(SignaturePrivateKey.fromJwk(inconsistentJwk)).rejects.toThrow('Composite private key does not belong to the public key');
+    });
+
+    // a key published for one algorithm must not be used with another, and no other (possibly weaker) combination is accepted
+    it.each(['ML-DSA-65', 'ML-DSA-65-ES256', 'ML-DSA-44-ES256', 'ML-DSA-87-ES384', 'ML-DSA-65-Ed25519', 'ES384', 'HPKE-9-KE', 'ml-dsa-65-es384', '', undefined])('fromJwk() rejects alg "%s"', async (alg) => {
+      await expect(SignaturePublicKey.fromJwk({ ...publicSigJwk, alg: alg })).rejects.toThrow('Unsupported AKP algorithm');
+      await expect(SignaturePrivateKey.fromJwk({ ...privateSigJwk, alg: alg })).rejects.toThrow('Unsupported AKP algorithm');
+    });
+
+    it('HpkePublicKey.fromJwk() rejects a signature key', () => {
+      expect(() => HpkePublicKey.fromJwk(publicSigJwk)).toThrow('Unsupported AKP algorithm');
     });
   });
 });

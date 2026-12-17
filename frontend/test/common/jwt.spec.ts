@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { base64urlnopad } from '@scure/base';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { SignaturePrivateKey } from '../../src/common/jwk';
 import { JWT, JWTHeader } from '../../src/common/jwt';
+import { UTF8 } from '../../src/common/util';
 
 describe('JWT', () => {
   describe('RFC 7515 / RFC 7519', () => {
@@ -74,6 +77,53 @@ describe('JWT', () => {
 
       expect(header).toEqual({ alg: 'ES384', typ: 'JWT', b64: true });
       expect(payload).toEqual({ foo: 42, bar: 'lol', obj: { nested: true } });
+    });
+  });
+
+  describe('Composite ML-DSA (draft-ietf-jose-pq-composite-sigs)', () => {
+    const header: JWTHeader = { alg: 'ML-DSA-65-ES384', typ: 'JWT', b64: true };
+    const payload = { foo: 42, bar: 'lol', obj: { nested: true } };
+    let signerKey: SignaturePrivateKey;
+    let ecdsaKey: CryptoKeyPair;
+    let jwt: string;
+
+    beforeAll(async () => {
+      signerKey = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+      ecdsaKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, false, ['sign', 'verify']);
+      jwt = await JWT.build(header, payload, signerKey);
+    });
+
+    it('parse() verifies a JWT created by build()', async () => {
+      const [parsedHeader, parsedPayload] = await JWT.parse(jwt, signerKey.publicKey);
+
+      expect(parsedHeader).toEqual(header);
+      expect(parsedPayload).toEqual(payload);
+      expect(base64urlnopad.decode(jwt.split('.')[2]).length).toBeGreaterThan(3309);
+    });
+
+    it('parse() rejects a JWT signed with another key', async () => {
+      const otherKey = await SignaturePrivateKey.generate('ML-DSA-65-ES384');
+
+      await expect(JWT.parse(jwt, otherKey.publicKey)).rejects.toThrow('Invalid signature');
+    });
+
+    it('parse() rejects a tampered payload', async () => {
+      const [encodedHeader, , encodedSignature] = jwt.split('.');
+      const tamperedPayload = base64urlnopad.encode(UTF8.encode(JSON.stringify({ ...payload, foo: 43 })));
+
+      await expect(JWT.parse([encodedHeader, tamperedPayload, encodedSignature].join('.'), signerKey.publicKey)).rejects.toThrow('Invalid signature');
+    });
+
+    it('parse() rejects a JWT, whose algorithm is not the one of the key', async () => {
+      const es384Jwt = await JWT.build({ ...header, alg: 'ES384' }, payload, ecdsaKey.privateKey);
+
+      await expect(JWT.parse(es384Jwt, signerKey.publicKey)).rejects.toThrow('Unsupported algorithm');
+      await expect(JWT.parse(jwt, ecdsaKey.publicKey)).rejects.toThrow('Unsupported algorithm');
+    });
+
+    it('build() rejects a header, whose algorithm is not the one of the key', async () => {
+      await expect(JWT.build({ ...header, alg: 'ES384' }, payload, signerKey)).rejects.toThrow('Algorithm does not match the key');
+      await expect(JWT.build(header, payload, ecdsaKey.privateKey)).rejects.toThrow('Algorithm does not match the key');
     });
   });
 });
