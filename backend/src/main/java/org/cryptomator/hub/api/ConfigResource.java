@@ -1,7 +1,6 @@
 package org.cryptomator.hub.api;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.quarkus.oidc.OidcConfigurationMetadata;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
 import jakarta.validation.constraints.NotNull;
@@ -13,6 +12,8 @@ import org.cryptomator.hub.filters.AvailableDuringSetup;
 import org.cryptomator.hub.license.LicenseHolder;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
@@ -37,10 +38,8 @@ public class ConfigResource {
 	private final String keycloakRealm;
 	private final String keycloakClientIdHub;
 	private final String keycloakClientIdCryptomator;
-	private final String internalRealmUrl;
 	private final String billingUrl;
 	private final String licenseApiUrl;
-	private final OidcConfigurationMetadata oidcConfData;
 	private final LicenseHolder license;
 
 	@Inject
@@ -48,19 +47,15 @@ public class ConfigResource {
 				   @ConfigProperty(name = "hub.keycloak.realm", defaultValue = "") String keycloakRealm,
 				   @ConfigProperty(name = "quarkus.oidc.client-id", defaultValue = "") String keycloakClientIdHub,
 				   @ConfigProperty(name = "hub.keycloak.oidc.cryptomator-client-id", defaultValue = "") String keycloakClientIdCryptomator,
-				   @ConfigProperty(name = "quarkus.oidc.auth-server-url") String internalRealmUrl,
 				   @ConfigProperty(name = "hub.billing-url", defaultValue = "") String billingUrl,
 				   @ConfigProperty(name = "quarkus.rest-client.license-api.url", defaultValue = "") String licenseApiUrl,
-				   OidcConfigurationMetadata oidcConfData,
 				   LicenseHolder license) {
 		this.keycloakPublicUrl = keycloakPublicUrl;
 		this.keycloakRealm = keycloakRealm;
 		this.keycloakClientIdHub = keycloakClientIdHub;
 		this.keycloakClientIdCryptomator = keycloakClientIdCryptomator;
-		this.internalRealmUrl = internalRealmUrl;
 		this.billingUrl = billingUrl;
 		this.licenseApiUrl = licenseApiUrl;
-		this.oidcConfData = oidcConfData;
 		this.license = license;
 	}
 
@@ -69,21 +64,16 @@ public class ConfigResource {
 	@Path("/")
 	@Produces(MediaType.APPLICATION_JSON)
 	public ConfigDto getConfig() {
-		var publicRealmUri = trimTrailingSlash(keycloakPublicUrl + "/realms/" + keycloakRealm);
-		var authUri = replacePrefix(oidcConfData.getAuthorizationUri(), trimTrailingSlash(internalRealmUrl), publicRealmUri);
-		var tokenUri = replacePrefix(oidcConfData.getTokenUri(), trimTrailingSlash(internalRealmUrl), publicRealmUri);
+		var publicRealmUri = trimTrailingSlash(keycloakPublicUrl) + "/realms/" + encodePathSegment(keycloakRealm);
+		// derived from the public URL instead of OIDC discovery, so this endpoint does not depend on Keycloak being reachable
+		var authUri = publicRealmUri + "/protocol/openid-connect/auth";
+		var tokenUri = publicRealmUri + "/protocol/openid-connect/token";
 
 		return new ConfigDto(keycloakPublicUrl, keycloakRealm, keycloakClientIdHub, keycloakClientIdCryptomator, authUri, tokenUri, Instant.now().truncatedTo(ChronoUnit.MILLIS), API_LEVEL, billingUrl, licenseApiUrl, license.isSetupRequired());
 	}
 
-	//visible for testing
-	static String replacePrefix(String str, String prefix, String replacement) {
-		int index = str.indexOf(prefix);
-		if (index == 0) {
-			return replacement + str.substring(prefix.length());
-		} else {
-			return str;
-		}
+	private static String encodePathSegment(String str) {
+		return URLEncoder.encode(str, StandardCharsets.UTF_8).replace("+", "%20");
 	}
 
 	//visible for testing
