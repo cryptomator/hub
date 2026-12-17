@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No changes yet.
 
-## [2.2.0](https://github.com/cryptomator/hub/compare/2.1.5...2.2.0) (2026-01-12)
+## [2.2.0](https://github.com/cryptomator/hub/compare/2.1.5...2.2.0) (2026-12-01)
 
 ### Added
 
@@ -257,7 +257,7 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 - Truncate long names in detail cards and breadcrumbs (#437)
 - Added client-side form validation during vault creation
 
-## [1.5.0-beta4](https://github.com/cryptomator/hub/compare/1.5.0-beta3...1.5.0-beta4)
+## [1.5.0-beta4](https://github.com/cryptomator/hub/compare/1.5.0-beta3...1.5.0-beta4) (2026-07-03)
 
 ### Security
 
@@ -265,13 +265,13 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 - Fixed [Unauthorized Read/Delete of Recovery Process State](https://github.com/cryptomator/hub/security/advisories/GHSA-p94x-9592-5r73)
 - Fixed [Endpoints Accepts Invalid / non-JWE Key Material](https://github.com/cryptomator/hub/security/advisories/GHSA-hq3g-4c59-cgg7)
 
-## [1.5.0-beta3](https://github.com/cryptomator/hub/compare/1.5.0-beta2...1.5.0-beta3)
+## [1.5.0-beta3](https://github.com/cryptomator/hub/compare/1.5.0-beta2...1.5.0-beta3) (2026-05-05)
 
 ### Fixed
 
 - Update Quarkus to 3.27.3.1 to address the authentication and authorisation bypass vulnerability (CVE-2026-39852)
 
-## [1.5.0-beta2](https://github.com/cryptomator/hub/compare/1.5.0-beta1...1.5.0-beta2)
+## [1.5.0-beta2](https://github.com/cryptomator/hub/compare/1.5.0-beta1...1.5.0-beta2) (2026-04-02)
 
 ### Added
 
@@ -283,7 +283,7 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 
 - Creating user with sole role `create-vault` was unable to login due to missing role `user`
 
-## [1.5.0-beta1](https://github.com/cryptomator/hub/compare/1.4.6...1.5.0-beta1)
+## [1.5.0-beta1](https://github.com/cryptomator/hub/compare/1.4.6...1.5.0-beta1) (2026-03-09)
 
 ### Added
 
@@ -315,13 +315,13 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 - Creating user with sole role `create-vault` was unable to login due to missing role `user`
 - Fixed "Last Access" field (user detail page or admin device listing) was last date of any unlock attempt (https://github.com/cryptomator/hub/pull/466)
 
-## [1.4.7](https://github.com/cryptomator/hub/compare/1.4.6...1.4.7)
+## [1.4.7](https://github.com/cryptomator/hub/compare/1.4.6...1.4.7) (2026-05-04)
 
 ### Fixed
 
 - Update dependencies, primarily Quarkus, to version 3.20.6.1 to address the authentication and authorisation bypass vulnerability (CVE-2026-39852).
 
-## [1.4.6](https://github.com/cryptomator/hub/compare/1.4.5...1.4.6)
+## [1.4.6](https://github.com/cryptomator/hub/compare/1.4.5...1.4.6) (2025-10-17)
 
 ### Changed
 
@@ -332,13 +332,13 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 
 - Show admin section of Hub when Keycloak version is not available (#361)
 
-## [1.4.5](https://github.com/cryptomator/hub/compare/1.4.4...1.4.5)
+## [1.4.5](https://github.com/cryptomator/hub/compare/1.4.4...1.4.5) (2025-08-09)
 
 ### Fixed
 
 - Fix Session Expiration Not Enforced in Cryptomator Hub Web Client (GHSA-69fp-wc9g-5778)
 
-## [1.4.4](https://github.com/cryptomator/hub/compare/1.4.3...1.4.4)
+## [1.4.4](https://github.com/cryptomator/hub/compare/1.4.3...1.4.4) (2025-08-05)
 
 ### Added
 
@@ -356,7 +356,7 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 
 - Bumped dependencies (fixes CVE-2025-7783, CVE-2025-53892, could not be exploited in Hub)
 
-## [1.4.3](https://github.com/cryptomator/hub/compare/1.4.2...1.4.3)
+## [1.4.3](https://github.com/cryptomator/hub/compare/1.4.2...1.4.3) (2025-06-12)
 
 ### Changed
 
@@ -369,19 +369,19 @@ Details on the vulnerabilities below will be published as GitHub security adviso
 - Bumped build time dependencies (fixes CVE-2025-5889, CVE-2025-46565, neither affected any Hub release)
 
 
-## [1.4.2](https://github.com/cryptomator/hub/compare/1.4.1...1.4.2)
+## [1.4.2](https://github.com/cryptomator/hub/compare/1.4.1...1.4.2) (2025-06-06)
 
 ### Fixed
 
 - Fixed an issue where syncing of Keycloak users/groups would fail in very rare circumstances (#343)
 
-## [1.4.1](https://github.com/cryptomator/hub/compare/1.4.0...1.4.1)
+## [1.4.1](https://github.com/cryptomator/hub/compare/1.4.0...1.4.1) (2025-05-12)
 
 ### Fixed
 
 - Fixed licence refresh, which had not been executed since version 1.4.0 (#341)
 
-## [1.4.0](https://github.com/cryptomator/hub/compare/1.3.4...1.4.0)
+## [1.4.0](https://github.com/cryptomator/hub/compare/1.3.4...1.4.0) (2025-04-14)
 
 ### Added
 
