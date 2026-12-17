@@ -16,4 +16,4 @@ During development, run Quarkus from the `backend` dir as explained in [its READ
 
 ## Custom Keycloak Image
 
-We add a custom theme to the base keycloak image, as explained in [its README file](keycloak/README.md).:
+We add a custom theme to the base keycloak image. It is maintained and released in the [cryptomator/keycloak](https://github.com/cryptomator/keycloak) repository.
