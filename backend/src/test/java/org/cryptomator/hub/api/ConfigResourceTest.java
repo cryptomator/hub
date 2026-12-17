@@ -1,22 +1,27 @@
 package org.cryptomator.hub.api;
 
+import org.cryptomator.hub.license.LicenseHolder;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.Mockito;
 
 public class ConfigResourceTest {
 
 	@ParameterizedTest
-	@CsvSource({"foobar,foo,baz,bazbar",
-			"foobar,baz,bar,foobar",
-			"foo,foo,bar,bar",
-			"foo,'',bar,barfoo",
-			"'',baz,bar,''"
+	@CsvSource({"http://localhost:8180,cryptomator,http://localhost:8180/realms/cryptomator",
+			"https://example.com/kc,hub,https://example.com/kc/realms/hub",
+			"https://example.com/kc/,hub,https://example.com/kc/realms/hub",
+			"https://example.com,My Org,https://example.com/realms/My%20Org"
 	})
-	void testReplacePrefix(String str, String prefix, String replacement, String expected) {
-		String out = ConfigResource.replacePrefix(str, prefix, replacement);
+	void testGetConfigDerivesOidcEndpointsFromPublicUrl(String publicUrl, String realm, String expectedRealmUri) {
+		var license = Mockito.mock(LicenseHolder.class);
+		var resource = new ConfigResource(publicUrl, realm, "cryptomatorhub", "cryptomator", "", "", license);
 
-		Assertions.assertEquals(expected, out);
+		var config = resource.getConfig();
+
+		Assertions.assertEquals(expectedRealmUri + "/protocol/openid-connect/auth", config.authEndpoint());
+		Assertions.assertEquals(expectedRealmUri + "/protocol/openid-connect/token", config.tokenEndpoint());
 	}
 
 	@ParameterizedTest

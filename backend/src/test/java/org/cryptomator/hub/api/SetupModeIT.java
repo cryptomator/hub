@@ -4,7 +4,6 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.security.TestSecurity;
 import io.quarkus.test.security.oidc.Claim;
-import io.quarkus.oidc.OidcConfigurationMetadata;
 import io.quarkus.test.security.oidc.OidcSecurity;
 import io.restassured.RestAssured;
 import org.cryptomator.hub.license.HubLicenseEntitlements;
@@ -27,9 +26,6 @@ class SetupModeIT {
 	@InjectMock
 	LicenseHolder licenseHolder;
 
-	@InjectMock
-	OidcConfigurationMetadata oidcConfigurationMetadata; // not available in %test, but required by ConfigResource
-
 	@BeforeAll
 	static void beforeAll() {
 		RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
@@ -40,8 +36,6 @@ class SetupModeIT {
 		Mockito.doReturn(true).when(licenseHolder).isSetupRequired();
 		Mockito.doReturn(UnconfiguredLicense.create("42")).when(licenseHolder).get();
 		Mockito.doReturn(HubLicenseEntitlements.create()).when(licenseHolder).getEntitlements();
-		Mockito.doReturn("http://localhost:8180/auth").when(oidcConfigurationMetadata).getAuthorizationUri();
-		Mockito.doReturn("http://localhost:8180/token").when(oidcConfigurationMetadata).getTokenUri();
 	}
 
 	@Nested

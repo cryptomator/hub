@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/cryptomator/hub/compare/2.2.1...HEAD)
 
-No changes yet.
+### Fixed
+
+- Fixed `/api/config` failing permanently with HTTP 500 when Keycloak was not reachable while Hub started ([#527](https://github.com/cryptomator/hub/issues/527))
 
 ## [2.2.1](https://github.com/cryptomator/hub/compare/2.2.0...2.2.1) (2026-12-17)
 
