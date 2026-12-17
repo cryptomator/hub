@@ -1,5 +1,7 @@
 import { base64urlnopad } from '@scure/base';
 import { UnwrapKeyError } from './crypto';
+import { HPKE } from './hpke';
+import { HpkePrivateKey, HpkePublicKey } from './jwk';
 import { UTF8 } from './util';
 
 // visible for testing
@@ -41,10 +43,11 @@ export class ConcatKDF {
 export type JWEHeader = {
   kid?: string,
   enc?: 'A256GCM' | 'A128GCM',
-  alg?: 'ECDH-ES' | 'ECDH-ES+A256KW' | 'PBES2-HS512+A256KW' | 'A256KW',
+  alg?: 'ECDH-ES' | 'ECDH-ES+A256KW' | 'PBES2-HS512+A256KW' | 'A256KW' | 'HPKE-9-KE',
   apu?: string,
   apv?: string,
   epk?: JsonWebKey,
+  ek?: string,
   p2c?: number,
   p2s?: string,
   jku?: string,
@@ -134,6 +137,35 @@ export abstract class Recipient {
       throw new Error('Unsupported wrapping key');
     }
     return new A256kwRecipient(kid, wrappingKey);
+  }
+
+  /**
+   * Create a recipient using `alg: HPKE-9-KE`, i.e. HPKE Key Encryption with MLKEM768-X25519, SHAKE256 and AES-256-GCM.
+   *
+   * @param kid The key ID used to distinguish multiple recipients
+   * @param recipientKey The recipient's public key for encryption or private key for decryption
+   * @returns A new recipient
+   */
+  public static hpke9Ke(kid: string, recipientKey: HpkePublicKey | HpkePrivateKey): Recipient {
+    if (!(recipientKey instanceof HpkePublicKey || recipientKey instanceof HpkePrivateKey) || recipientKey.alg !== 'HPKE-9-KE') {
+      throw new Error('Unsupported recipient key');
+    }
+    return new HpkeKeRecipient(kid, HPKE.hpke9(), recipientKey);
+  }
+
+  /**
+   * Create a recipient using the algorithm the given key is bound to: `HPKE-9-KE` for an HPKE key, `ECDH-ES+A256KW` for an ECDH key.
+   *
+   * @param kid The key ID used to distinguish multiple recipients
+   * @param recipientKey The recipient's public key for encryption or private key for decryption
+   * @returns A new recipient
+   */
+  public static forKey(kid: string, recipientKey: CryptoKey | HpkePublicKey | HpkePrivateKey): Recipient {
+    if (recipientKey instanceof HpkePublicKey || recipientKey instanceof HpkePrivateKey) {
+      return Recipient.hpke9Ke(kid, recipientKey);
+    } else {
+      return Recipient.ecdhEs(kid, recipientKey);
+    }
   }
 
 }
@@ -273,6 +305,86 @@ class Pbes2Recipient extends Recipient {
     } catch (error) {
       throw new UnwrapKeyError(error);
     }
+  }
+
+}
+
+/**
+ * HPKE Key Encryption as defined in <a href="https://datatracker.ietf.org/doc/draft-ietf-jose-hpke-encrypt/">draft-ietf-jose-hpke-encrypt, Section 6</a>:
+ * HPKE (in `mode_base`) seals the CEK and the encapsulated secret travels in the `ek` header parameter.
+ */
+class HpkeKeRecipient extends Recipient {
+
+  private static readonly RECIPIENT_STRUCTURE_LABEL = UTF8.encode('JOSE-HPKE rcpt');
+  private static readonly SEPARATOR = Uint8Array.of(0xFF);
+  private static readonly EMPTY = new Uint8Array(); // the HPKE aad parameter defaults to the empty octet sequence
+
+  constructor(readonly kid: string, private readonly hpke: HPKE, private readonly recipientKey: HpkePublicKey | HpkePrivateKey) {
+    super(kid);
+  }
+
+  private get alg(): 'HPKE-9-KE' {
+    return this.recipientKey.alg;
+  }
+
+  async encrypt(cek: CryptoKey, commonHeader: JWEHeader): Promise<PerRecipientProperties> {
+    if (!(this.recipientKey instanceof HpkePublicKey)) {
+      throw new Error('Recipient public key required.');
+    }
+    const info = HpkeKeRecipient.recipientStructure(commonHeader);
+    const rawCek = new Uint8Array(await crypto.subtle.exportKey('raw', cek));
+    try {
+      const sender = await this.hpke.setupS(this.recipientKey.bytes, info);
+      const encryptedKey = await sender.context.seal(HpkeKeRecipient.EMPTY, rawCek);
+      const header: JWEHeader = {
+        ...commonHeader,
+        kid: this.kid,
+        alg: this.alg,
+        ek: base64urlnopad.encode(sender.enc)
+      };
+      return {
+        header: header,
+        encrypted_key: base64urlnopad.encode(encryptedKey)
+      };
+    } finally {
+      rawCek.fill(0x00);
+    }
+  }
+
+  async decrypt(header: JWEHeader, encryptedKey: string): Promise<CryptoKey> {
+    if (!(this.recipientKey instanceof HpkePrivateKey)) {
+      throw new Error('Recipient private key required.');
+    }
+    if (header.alg !== this.alg || typeof header.ek !== 'string') {
+      throw new Error('Missing or invalid header parameters.');
+    }
+    if ('psk_id' in header) {
+      throw new Error('HPKE mode_psk is not supported.');
+    }
+    const info = HpkeKeRecipient.recipientStructure(header);
+    const enc = base64urlnopad.decode(header.ek);
+    const sealedCek = base64urlnopad.decode(encryptedKey);
+    let rawCek = new Uint8Array();
+    try {
+      try {
+        const context = await this.hpke.setupR(enc, this.recipientKey.seed, info);
+        rawCek = await context.open(HpkeKeRecipient.EMPTY, sealedCek);
+      } catch (error) {
+        throw new UnwrapKeyError(error);
+      }
+      return await crypto.subtle.importKey('raw', rawCek, { name: 'AES-GCM' }, false, ['decrypt']);
+    } finally {
+      rawCek.fill(0x00);
+    }
+  }
+
+  // The `Recipient_structure` used as the HPKE info parameter, see draft-ietf-jose-hpke-encrypt, Section 6.1:
+  // ASCII("JOSE-HPKE rcpt") || 0xFF || ASCII(content_encryption_alg) || 0xFF || recipient_extra_info (which is empty, as there is no additional context)
+  private static recipientStructure(header: JWEHeader): Uint8Array {
+    if (typeof header.enc !== 'string') {
+      throw new Error('HPKE Key Encryption requires the "enc" header parameter.');
+    }
+    return new Uint8Array([...HpkeKeRecipient.RECIPIENT_STRUCTURE_LABEL, ...HpkeKeRecipient.SEPARATOR, ...UTF8.encode(header.enc), ...HpkeKeRecipient.SEPARATOR]);
   }
 
 }
@@ -447,6 +559,17 @@ export class EncryptedJWE {
    * @throws Error if the JWE is malformed, uses unsupported critical header parameters or can not be decrypted
    */
   public async decrypt(recipient: Recipient, understoodCriticalParams: string[] = []): Promise<any> {
+    return JSON.parse(UTF8.decode(await this.decryptToBytes(recipient, understoodCriticalParams)));
+  }
+
+  /**
+   * Decrypts the JWE for the given recipient without interpreting its payload.
+   * @param recipient the recipient whose key is used to decrypt the CEK
+   * @param understoodCriticalParams names of the extension header parameters this caller processes, see {@link EncryptedJWE#decrypt}
+   * @returns the decrypted payload
+   * @throws Error if the JWE is malformed, uses unsupported critical header parameters or can not be decrypted
+   */
+  public async decryptToBytes(recipient: Recipient, understoodCriticalParams: string[] = []): Promise<Uint8Array<ArrayBuffer>> {
     const protectedHeader = this.header;
     const perRecipientData = (this.perRecipient.length === 1)
       ? this.perRecipient[0]
@@ -457,7 +580,7 @@ export class EncryptedJWE {
     const ciphertext = base64urlnopad.decode(this.ciphertext);
     const tag = base64urlnopad.decode(this.tag);
     const ciphertextAndTag = new Uint8Array([...ciphertext, ...tag]);
-    const cleartext = new Uint8Array(await crypto.subtle.decrypt(
+    return new Uint8Array(await crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
         iv: base64urlnopad.decode(this.iv) as Uint8Array<ArrayBuffer>,
@@ -467,11 +590,10 @@ export class EncryptedJWE {
       cek,
       ciphertextAndTag
     ));
-    return JSON.parse(UTF8.decode(cleartext));
   }
 
-  // header parameters registered by RFC 7516 (Section 4.1) and RFC 7518 (Sections 4.6.1, 4.7.1, 4.8.1), which MUST NOT be listed in `crit`
-  private static readonly REGISTERED_HEADER_PARAMS: ReadonlySet<string> = new Set(['alg', 'enc', 'zip', 'jku', 'jwk', 'kid', 'x5u', 'x5c', 'x5t', 'x5t#S256', 'typ', 'cty', 'crit', 'epk', 'apu', 'apv', 'iv', 'tag', 'p2s', 'p2c']);
+  // header parameters registered by RFC 7516 (Section 4.1), RFC 7518 (Sections 4.6.1, 4.7.1, 4.8.1) and draft-ietf-jose-hpke-encrypt, which MUST NOT be listed in `crit`
+  private static readonly REGISTERED_HEADER_PARAMS: ReadonlySet<string> = new Set(['alg', 'enc', 'zip', 'jku', 'jwk', 'kid', 'x5u', 'x5c', 'x5t', 'x5t#S256', 'typ', 'cty', 'crit', 'epk', 'apu', 'apv', 'iv', 'tag', 'p2s', 'p2c', 'ek', 'psk_id']);
 
   // enforces the `crit` header parameter as defined in RFC 7516, Section 4.1.13 (which refers to RFC 7515, Section 4.1.11)
   private static checkCriticalParams(protectedHeader: JWEHeader, perRecipientHeader: JWEHeader, understoodCriticalParams: string[]): void {

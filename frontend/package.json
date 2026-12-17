@@ -56,6 +56,8 @@
     "@headlessui/vue": "^1.7.23",
     "@heroicons/vue": "^2.2.0",
     "@noble/ciphers": "^2.4.0",
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0",
     "@scure/base": "^2.4.0",
     "altcha": "^3.7.0",
     "axios": "^1.21.1",

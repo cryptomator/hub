@@ -1,6 +1,11 @@
 import { base64, base64urlnopad } from '@scure/base';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { UnwrapKeyError } from '../../src/common/crypto';
 import { ConcatKDF, ECDH_ES, ECDH_P384, EncryptedJWE, JWE, JWEHeader, PBES2, Recipient } from '../../src/common/jwe';
+import { HpkePrivateKey } from '../../src/common/jwk';
+import { UTF8 } from '../../src/common/util';
+import { XWing } from '../../src/common/xwing';
+import vectors from './hpke9.vectors.json';
 
 describe('JWE', () => {
   describe('NIST SP 800-56A Rev. 2 Section 5.8.1', () => {
@@ -251,6 +256,133 @@ describe('JWE', () => {
 
       const decrypted = await JWE.parseCompact(jwe).decrypt(recipient);
       expect(decrypted).to.deep.eq(orig);
+    });
+  });
+
+  describe('JWE using alg: HPKE-9-KE', () => {
+    const orig = { hello: 'world' };
+    let privateKey: HpkePrivateKey;
+
+    beforeAll(async () => {
+      privateKey = await HpkePrivateKey.generate();
+    });
+
+    it('x = decrypt(encrypt(x, pubKey), privKey) in compact serialization', async () => {
+      const compact = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toCompact();
+
+      const jwe = JWE.parseCompact(compact);
+
+      expect(jwe.header.alg).to.eq('HPKE-9-KE');
+      expect(jwe.header.enc).to.eq('A256GCM');
+      expect(jwe.header.kid).to.eq('kid');
+      expect(base64urlnopad.decode(jwe.header.ek!)).to.have.length(XWing.CIPHERTEXT_LEN);
+      expect(base64urlnopad.decode(compact.split('.')[1])).to.have.length(32 + 16); // CEK and AEAD tag
+      expect(await jwe.decrypt(Recipient.hpke9Ke('kid', privateKey))).to.deep.eq(orig);
+    });
+
+    it('x = decrypt(encrypt(x, pubKey), privKey) in JSON serialization with further recipients', async () => {
+      const otherKey = await HpkePrivateKey.generate();
+      const json = await JWE.build(orig).withRecipients(
+        Recipient.hpke9Ke('alice', privateKey.publicKey),
+        Recipient.hpke9Ke('bob', otherKey.publicKey),
+        Recipient.pbes2('carol', 'topsecret', PBES2.MIN_ITERATION_COUNT)
+      ).toJson();
+
+      const jwe = JWE.parseJson(json);
+
+      expect(json.recipients.map(r => r.header.alg)).to.deep.eq(['HPKE-9-KE', 'HPKE-9-KE', 'PBES2-HS512+A256KW']);
+      expect(json.recipients[0].header.ek).to.not.eq(json.recipients[1].header.ek);
+      expect(await jwe.decrypt(Recipient.hpke9Ke('alice', privateKey))).to.deep.eq(orig);
+      expect(await jwe.decrypt(Recipient.hpke9Ke('bob', otherKey))).to.deep.eq(orig);
+      expect(await jwe.decrypt(Recipient.pbes2('carol', 'topsecret'))).to.deep.eq(orig);
+    });
+
+    it('decrypt test vector from draft-ietf-jose-hpke-pq-pqt, Appendix A.4', async () => {
+      const recipient = Recipient.hpke9Ke('', await HpkePrivateKey.fromJwk(vectors.jose.privateJwk));
+
+      const decrypted = await JWE.parseCompact(vectors.jose.compactJwe).decryptToBytes(recipient);
+
+      expect(UTF8.decode(decrypted)).to.eq(vectors.jose.payload);
+    });
+
+    it('decrypt JWE created by cryptomator/jose-java', async () => {
+      const recipient = Recipient.hpke9Ke('', await HpkePrivateKey.fromJwk(vectors.joseJava.privateJwk));
+
+      const decrypted = await JWE.parseCompact(vectors.joseJava.compactJwe).decrypt(recipient);
+
+      expect(decrypted).to.deep.eq(JSON.parse(vectors.joseJava.payload));
+    });
+
+    it('forKey() chooses the algorithm the key is bound to', async () => {
+      const ecdhKey = await crypto.subtle.generateKey(ECDH_P384, false, ['deriveBits']);
+
+      const hpkeJwe = JWE.parseCompact(await JWE.build(orig).withRecipients(Recipient.forKey('kid', privateKey.publicKey)).toCompact());
+      const ecdhJwe = JWE.parseCompact(await JWE.build(orig).withRecipients(Recipient.forKey('kid', ecdhKey.publicKey)).toCompact());
+
+      expect(hpkeJwe.header.alg).to.eq('HPKE-9-KE');
+      expect(ecdhJwe.header.alg).to.eq('ECDH-ES+A256KW');
+      expect(await hpkeJwe.decrypt(Recipient.forKey('kid', privateKey))).to.deep.eq(orig);
+      expect(await ecdhJwe.decrypt(Recipient.forKey('kid', ecdhKey.privateKey))).to.deep.eq(orig);
+    });
+
+    it('can not decrypt with a different private key', async () => {
+      const jwe = JWE.parseCompact(await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toCompact());
+      const otherKey = await HpkePrivateKey.generate();
+
+      await expect(jwe.decrypt(Recipient.hpke9Ke('kid', otherKey))).rejects.toThrow(UnwrapKeyError);
+    });
+
+    it('can not decrypt a JWE of a different algorithm', async () => {
+      const ecdhKey = await crypto.subtle.generateKey(ECDH_P384, false, ['deriveBits']);
+      const jwe = JWE.parseCompact(await JWE.build(orig).withRecipients(Recipient.ecdhEs('kid', ecdhKey.publicKey)).toCompact());
+
+      await expect(jwe.decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow('Missing or invalid header parameters.');
+    });
+
+    it('rejects a tampered "ek"', async () => {
+      const json = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toJson();
+      const ek = base64urlnopad.decode(json.recipients[0].header.ek!);
+      ek[0] ^= 0x01;
+      json.recipients[0].header.ek = base64urlnopad.encode(ek);
+
+      await expect(JWE.parseJson(json).decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow(UnwrapKeyError);
+    });
+
+    it('rejects a truncated "ek"', async () => {
+      const json = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toJson();
+      json.recipients[0].header.ek = base64urlnopad.encode(base64urlnopad.decode(json.recipients[0].header.ek!).slice(1));
+
+      await expect(JWE.parseJson(json).decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow(UnwrapKeyError);
+    });
+
+    it('rejects a missing "ek"', async () => {
+      const json = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toJson();
+      delete json.recipients[0].header.ek;
+
+      await expect(JWE.parseJson(json).decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow('Missing or invalid header parameters.');
+    });
+
+    it('rejects a JWE using HPKE mode_psk', async () => {
+      const json = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toJson();
+      json.recipients[0].header.psk_id = 'cHNr';
+
+      await expect(JWE.parseJson(json).decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow('HPKE mode_psk is not supported.');
+    });
+
+    it('binds the encrypted key to "enc"', async () => {
+      const compact = await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toCompact();
+      const [protectedHeader, ...rest] = compact.split('.');
+      const header = { ...JSON.parse(UTF8.decode(base64urlnopad.decode(protectedHeader))), enc: 'A128GCM' };
+      const tampered = [base64urlnopad.encode(UTF8.encode(JSON.stringify(header))), ...rest].join('.');
+
+      await expect(JWE.parseCompact(tampered).decrypt(Recipient.hpke9Ke('kid', privateKey))).rejects.toThrow(UnwrapKeyError);
+    });
+
+    it('encryption requires a public key, decryption a private key', async () => {
+      const jwe = JWE.parseCompact(await JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey.publicKey)).toCompact());
+
+      await expect(JWE.build(orig).withRecipients(Recipient.hpke9Ke('kid', privateKey)).toCompact()).rejects.toThrow('Recipient public key required.');
+      await expect(jwe.decrypt(Recipient.hpke9Ke('kid', privateKey.publicKey))).rejects.toThrow('Recipient private key required.');
     });
   });
 
