@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 No changes yet.
 
-## [2.2.1](https://github.com/cryptomator/hub/compare/2.2.0...2.21) 2026-12-17
+## [2.2.1](https://github.com/cryptomator/hub/compare/2.2.0...2.21) (2026-12-17)
 
 ### Security
 
@@ -17,7 +17,7 @@ No changes yet.
 
 ### Added
 
-- Add `.env` file template for Docker Compose ([#518(https://github.com/cryptomator/hub/pull/518))
+- Add `.env` file template for Docker Compose ([#518](https://github.com/cryptomator/hub/pull/518))
 
 ### Changed
 
