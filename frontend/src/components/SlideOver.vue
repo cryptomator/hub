@@ -7,7 +7,7 @@
         <div class="fixed inset-y-0 right-0 sm:pl-10 max-w-full flex">
           <TransitionChild as="template" enter=" transition ease-in-out duration-500 sm:duration-700" enter-from="translate-x-full" enter-to="translate-x-0" leave=" transition ease-in-out duration-500 sm:duration-700" leave-from="translate-x-0" leave-to="translate-x-full">
             <div class="w-screen max-w-md">
-              <div ref="panel" tabindex="-1" class="h-full flex flex-col py-6 bg-white shadow-xl overflow-y-scroll focus:outline-hidden">
+              <div ref="panel" tabindex="-1" class="h-full flex flex-col py-6 bg-white shadow-xl overflow-y-auto focus:outline-hidden">
                 <div class="px-4 sm:px-6">
                   <div class="flex items-center justify-between gap-3">
                     <div class="flex min-w-0 items-center gap-1">

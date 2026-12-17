@@ -1,6 +1,8 @@
 package org.cryptomator.hub.entities;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
@@ -51,8 +53,12 @@ import java.util.stream.Stream;
 )
 public class EmergencyRecoveryProcess {
 
+	@RegisterForReflection // part of the REST API (de)serialized by Jackson, which reads the constants' annotations reflectively; explicit, as the native image is not covered by tests
 	public enum Type {
+		// the JSON values are also part of the process infos signed by council members, so they must not change
+		@JsonProperty("CHANGE_PERMISSIONS")
 		CHANGE_PERMISSIONS,
+		@JsonProperty("COUNCIL_CHANGE")
 		COUNCIL_CHANGE
 	}
 

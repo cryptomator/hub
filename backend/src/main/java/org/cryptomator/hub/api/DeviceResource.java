@@ -62,16 +62,18 @@ public class DeviceResource {
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	private final LegacyAccessToken.Repository legacyAccessTokenRepo;
 	/**
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	private final LegacyDevice.Repository legacyDeviceRepo;
 	private final JsonWebToken jwt;
 
 	@Inject
-	@SuppressWarnings("deprecation")
+	@SuppressWarnings("removal")
 	DeviceResource(EventLogger eventLogger, User.Repository userRepo, Device.Repository deviceRepo, LegacyAccessToken.Repository legacyAccessTokenRepo, LegacyDevice.Repository legacyDeviceRepo, JsonWebToken jwt) {
 		this.eventLogger = eventLogger;
 		this.userRepo = userRepo;
@@ -186,6 +188,7 @@ public class DeviceResource {
 	 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 	 */
 	@Deprecated(since = "1.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	@GET
 	@Path("/{deviceId}/legacy-access-tokens")
 	@RolesAllowed("user")
@@ -227,6 +230,7 @@ public class DeviceResource {
 		return remove(deviceId, true);
 	}
 
+	@SuppressWarnings("removal")
 	private Response remove(String deviceId, boolean legacyDevice) {
 		User currentUser = userRepo.findById(jwt.getSubject());
 		boolean removed = legacyDevice
@@ -269,6 +273,7 @@ public class DeviceResource {
 		 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 		 */
 		@Deprecated(since = "1.3.0", forRemoval = true)
+		@SuppressWarnings("removal")
 		public static DeviceDto fromEntity(LegacyDevice entity) {
 			return new DeviceDto(entity.getId(), entity.getName(), entity.getType(), entity.getPublickey(), null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, entity.getOwner().getId(), entity.getCreationTime().truncatedTo(ChronoUnit.MILLIS), null, null, true);
 		}
@@ -277,7 +282,8 @@ public class DeviceResource {
 		 * @deprecated to be removed in <a href="https://github.com/cryptomator/hub/issues/333">#333</a>
 		 */
 		@Deprecated(since = "1.3.0", forRemoval = true)
-		public static DeviceDto fromEntity(LegacyDevice d, @Nullable VaultKeyRetrievedEvent event) {
+		@SuppressWarnings("removal")
+		public static DeviceDto fromEntity(LegacyDevice d,@Nullable VaultKeyRetrievedEvent event) {
 			var lastIpAddress = (event != null) ? event.getIpAddress() : null;
 			var lastAccessTime = (event != null) ? event.getTimestamp() : null;
 			return new DeviceResource.DeviceDto(d.getId(), d.getName(), d.getType(), d.getPublickey(), null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, d.getOwner().getId(), d.getCreationTime().truncatedTo(ChronoUnit.MILLIS), lastIpAddress, lastAccessTime, true);

@@ -64,6 +64,9 @@ public @interface VaultRole {
 
 	/**
 	 * If set to true, skip the role check if the current user is a member of this vault's emergency access council.
+	 * <p>
+	 * A single council member is not trusted to change a vault, so this must only be set for read-only endpoints.
+	 * Changes on behalf of the council are made by completing an approved recovery process.
 	 *
 	 * @return whether emergency access council members should bypass the role check.
 	 */

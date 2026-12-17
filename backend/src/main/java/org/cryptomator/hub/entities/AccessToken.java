@@ -25,6 +25,11 @@ import java.util.UUID;
 			FROM AccessToken a
 			WHERE a.id.userId = :userId
 		""")
+@NamedQuery(name = "AccessToken.deleteByVault", query = """
+			DELETE
+			FROM AccessToken a
+			WHERE a.id.vaultId = :vaultId
+		""")
 @NamedQuery(name = "AccessToken.get", query = """
 			SELECT token
 			FROM AccessToken token
@@ -124,6 +129,10 @@ public class AccessToken {
 
 		public void deleteByUser(String userId) {
 			delete("#AccessToken.deleteByUser", Map.of("userId", userId));
+		}
+
+		public void deleteByVault(UUID vaultId) {
+			delete("#AccessToken.deleteByVault", Map.of("vaultId", vaultId));
 		}
 	}
 }

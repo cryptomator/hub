@@ -432,6 +432,14 @@ export class EncryptedJWE {
   }
 
   /**
+   * The per-recipient unprotected headers of this JWE, in the order of its recipients. Unlike the protected header, these are not integrity protected.
+   * @returns copies of the per-recipient header parameters
+   */
+  public get recipientHeaders(): JWEHeader[] {
+    return this.perRecipient.map(r => ({ ...r.header }));
+  }
+
+  /**
    * Decrypts the JWE for the given recipient.
    * @param recipient the recipient whose key is used to decrypt the CEK
    * @param understoodCriticalParams names of the extension header parameters this caller processes; the JWE is rejected if its `crit` header lists any other parameter (RFC 7516, Section 4.1.13)

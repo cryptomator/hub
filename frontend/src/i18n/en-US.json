@@ -191,6 +191,9 @@
 
   "fetchError.title": "Fetching data failed",
 
+  "vaultRollbackWarning.title": "The keys of this vault are not the ones this browser has seen before.",
+  "vaultRollbackWarning.description": "Cryptomator Hub delivered vault metadata that lacks keys this browser already knows for this vault. This may be a sign of an attack. Please ask an owner of this vault whether this is expected, for example because the vault was restored from a backup. Until this is resolved, the vault can not be managed from this browser.",
+
   "createVault.enterRecoveryKey.title": "Recover Vault",
   "createVault.enterRecoveryKey.description": "Enter the recovery key and upload the vault config file of your vault to create a new one with the same keys.",
   "createVault.enterRecoveryKey.recoveryKey": "Recovery Key of Your Vault",
@@ -343,6 +346,9 @@
   "emergencyAccessDialog.error.processTampered": "Recovery process has been tampered with.",
   "emergencyAccessDialog.error.noProcessToComplete": "No recovery process to complete.",
   "emergencyAccessDialog.error.processNoLongerExists": "The recovery process no longer exists. It may have been aborted in the meantime.",
+  "emergencyAccessDialog.error.vaultChanged": "The vault or the people involved have changed in the meantime. Nothing has been changed. Please close this dialog and try again. If this keeps failing, abort the process and start a new one.",
+  "emergencyAccessDialog.error.notApproved": "The recovery process is not approved by enough council members. An approval is no longer valid if its council member has reset their account in the meantime.",
+  "emergencyAccessDialog.error.councilMemberUnavailable": "At least one member of the new council can no longer receive a key share. Please abort the process and start a new one.",
   "emergencyAccessDialog.error.unsupportedProcessType": "Unsupported state for recovery process type: {0}",
   "emergencyAccessDialog.warning.groupRecipients": "Groups are selected ({0}). Their individual members cannot be verified; on completion, the vault key will be shared with all group members.",
   "emergencyAccessDialog.warning.unresolvedRecipients": "{0} recipient(s) of this process could not be loaded (deleted or unknown). They are not listed here and will not get access.",
@@ -550,6 +556,7 @@
   "recoverVaultDialog.submit": "Recover Vault",
   "recoverVaultDialog.error.formValidationFailed": "Recovery Key must not be empty.",
   "recoverVaultDialog.error.invalidRecoveryKey": "Invalid Recovery Key.",
+  "recoverVaultDialog.error.vaultChanged": "The vault has been changed in the meantime. Please reload the page and try again.",
 
   "regenerateAccountKeyDialog.confirmRegenerateAccountKey.title": "Regenerate Account Key?",
   "regenerateAccountKeyDialog.confirmRegenerateAccountKey.description": "Afterwards, you can only add new devices with the new Account Key. Your existing devices remain intact.",
@@ -688,6 +695,7 @@
   "vaultDetails.emergencyAccess.fix": "Fix",
   "vaultDetails.error.licenseViolated": "Your Cryptomator Hub license has expired or you exceeded the number of licensed seats. Please inform a Hub administrator to renew or upgrade the license.",
   "vaultDetails.error.reactivateFailed": "Your Cryptomator Hub license has exceeded the number of available seats. Reactivating this vault would exceed the limit. Please inform a Hub administrator to upgrade the license.",
+  "vaultDetails.error.unsupportedVaultFormat": "This version of Cryptomator Hub does not support the format of this vault. It may have been created with a pre-release version of the vault format and can not be managed here.",
   "vaultDetails.recoverVault.title": "You have Reset Your Account!",
   "vaultDetails.recoverVault.description": "To regain access to the vault, you must restore your access using the recovery key or another owner must update the access permissions.",
 

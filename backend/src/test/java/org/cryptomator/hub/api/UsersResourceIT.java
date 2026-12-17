@@ -164,8 +164,8 @@ class UsersResourceIT {
 		void testPostAccessTokensForInaccessibleVault() throws SQLException {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
-						INSERT INTO "vault" ("id", "name", "description", "creation_time", "archived")
-						VALUES ('7E57C0DE-0000-4000-8000-00010000BBBB', 'Vault B', 'This is a testvault.', '2020-02-20 20:20:20', FALSE);
+						INSERT INTO "vault" ("id", "name", "description", "creation_time", "archived", "format")
+						VALUES ('7E57C0DE-0000-4000-8000-00010000BBBB', 'Vault B', 'This is a testvault.', '2020-02-20 20:20:20', FALSE, 'VAULT_FORMAT_8');
 						""");
 			}
 
