@@ -1,7 +1,7 @@
 import { base32, base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
 import { VaultDto } from './backend';
-import { AccessTokenPayload, AccessTokenProducing, OtherVaultMember, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
+import { AccessTokenPayload, AccessTokenProducing, OtherVaultMember, PublicKeySource, RecoveryKeyProducing, UserKeys, VaultTemplateProducing } from './crypto';
 import { JWE, JWEHeader, JsonJWE, Recipient } from './jwe';
 import { CRC32, DB, UTF8, wordEncoder } from './util';
 
@@ -960,7 +960,7 @@ export class UniversalVaultFormat implements AccessTokenProducing, VaultTemplate
   }
 
   /** @inheritdoc */
-  public async encryptForUser(userPublicKey: CryptoKey | Uint8Array<ArrayBuffer>, isOwner?: boolean): Promise<string> {
+  public async encryptForUser(userPublicKey: PublicKeySource, isOwner?: boolean): Promise<string> {
     const payload: UvfAccessTokenPayload = {
       key: await this.memberKey.serializeKey(),
       recoveryKey: isOwner && this.recoveryKey.privateKey ? await this.recoveryKey.serializePrivateKey() : undefined

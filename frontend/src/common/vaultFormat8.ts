@@ -3,7 +3,7 @@ import { base32, base64, base64urlnopad } from '@scure/base';
 import JSZip from 'jszip';
 import { VaultDto } from './backend';
 import config, { absFrontendBaseURL } from './config';
-import { AccessTokenProducing, GCM_NONCE_LEN, OtherVaultMember, RecoveryKeyProducing, UnwrapKeyError, UserKeys, VaultTemplateProducing } from './crypto';
+import { AccessTokenProducing, GCM_NONCE_LEN, OtherVaultMember, PublicKeySource, RecoveryKeyProducing, UnwrapKeyError, UserKeys, VaultTemplateProducing } from './crypto';
 import { CRC32, UTF8, wordEncoder } from './util';
 
 interface VaultConfigPayload {
@@ -278,7 +278,7 @@ export class VaultFormat8 implements AccessTokenProducing, VaultTemplateProducin
   }
 
   /** @inheritdoc */
-  public async encryptForUser(userPublicKey: CryptoKey | BufferSource): Promise<string> {
+  public async encryptForUser(userPublicKey: PublicKeySource): Promise<string> {
     return OtherVaultMember.withPublicKey(userPublicKey).createAccessToken({
       key: await this.serializeMasterKey(),
     });

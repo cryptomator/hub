@@ -279,8 +279,8 @@ async function createUserKey() {
     const me = await userdata.me;
 
     const userKeys = await UserKeys.create();
-    me.ecdhPublicKey = await userKeys.encodedEcdhPublicKey();
-    me.ecdsaPublicKey = await userKeys.encodedEcdsaPublicKey();
+    me.encryptionPublicKey = await userKeys.encryptionPublicJwk();
+    me.signingPublicKey = await userKeys.signingPublicJwk();
     me.privateKeys = await userKeys.encryptWithSetupCode(setupCode.value);
     me.setupCode = await JWE.build({ setupCode: setupCode.value }).withRecipients(Recipient.ecdhEs('org.cryptomator.hub.userkey', userKeys.ecdhKeyPair.publicKey)).toCompact();
     await userdata.pinUserKeys(userKeys); // freshly generated in this browser, i.e. authentic
@@ -324,7 +324,7 @@ async function submitBrowserKeys(browserKeys: BrowserKeys, me: UserDto, userKeys
     id: await browserKeys.id(),
     name: deviceName.value,
     type: 'BROWSER',
-    publicKey: await browserKeys.encodedPublicKey(),
+    publicKey: await browserKeys.publicJwk(),
     userPrivateKey: jwe,
     creationTime: new Date()
   });

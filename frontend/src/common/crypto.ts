@@ -42,6 +42,22 @@ interface UserKeyPayload extends AccessTokenPayload {
   ecdsaPrivateKey: string,
 }
 
+/**
+ * A public key as the backend stores and exchanges it: a P-384 JWK bound to the JOSE algorithm named in `alg`.
+ */
+export type PublicJwk = {
+  kty: 'EC';
+  crv: 'P-384';
+  alg: 'ECDH-ES+A256KW' | 'ES384';
+  x: string;
+  y: string;
+};
+
+/**
+ * A public key in any form it comes in: imported, as JWK (from the backend) or as SPKI (DER-encoded, as covered by Web of Trust signatures).
+ */
+export type PublicKeySource = CryptoKey | PublicJwk | BufferSource;
+
 export const GCM_NONCE_LEN = 12;
 
 export interface AccessTokenProducing {
@@ -51,7 +67,7 @@ export interface AccessTokenProducing {
    * @param userPublicKey the public key of the user
    * @param isOwner whether to also include owner secrets for this user (UVF only)
    */
-  encryptForUser(userPublicKey: CryptoKey | BufferSource, isOwner?: boolean): Promise<string>;
+  encryptForUser(userPublicKey: PublicKeySource, isOwner?: boolean): Promise<string>;
 
 }
 
@@ -88,7 +104,7 @@ export class OtherVaultMember {
    * @param publicKey The public key of the vault member
    * @returns A vault member with the given public key
    */
-  public static withPublicKey(publicKey: CryptoKey | BufferSource): OtherVaultMember {
+  public static withPublicKey(publicKey: PublicKeySource): OtherVaultMember {
     const keyPromise = asPublicKey(publicKey, UserKeys.ECDH_KEY_DESIGNATION);
     return new OtherVaultMember(keyPromise);
   }
@@ -129,14 +145,14 @@ export class UserKeys {
 
   /**
    * Recovers the user key pairs using a recovery code. All other information can be retrieved from the backend.
-   * @param encodedEcdhPublicKey The ECDH public key (base64-encoded SPKI)
-   * @param encodedEcdsaPublicKey The ECDSA public key (base64-encoded SPKI)
+   * @param userEcdhPublicKey The ECDH public key
+   * @param userEcdsaPublicKey The ECDSA public key
    * @param privateKeys The JWE holding the encrypted private keys
    * @param setupCode The password used to protect the private keys
    * @returns Decrypted UserKeys
    * @throws {UnwrapKeyError} when attempting to decrypt the private key using an incorrect setupCode
    */
-  public static async recover(privateKeys: string, setupCode: string, userEcdhPublicKey: CryptoKey | BufferSource, userEcdsaPublicKey?: CryptoKey | BufferSource): Promise<UserKeys> {
+  public static async recover(privateKeys: string, setupCode: string, userEcdhPublicKey: PublicKeySource, userEcdsaPublicKey?: PublicKeySource): Promise<UserKeys> {
     const jwe: UserKeyPayload = await JWE.parseCompact(privateKeys).decrypt(Recipient.pbes2('org.cryptomator.hub.setupCode', setupCode));
     return UserKeys.createFromJwe(jwe, userEcdhPublicKey, userEcdsaPublicKey);
   }
@@ -149,7 +165,7 @@ export class UserKeys {
    * @param userEcdsaPublicKey User's public ECDSA key (will be generated if missing - added in Hub 1.4.0)
    * @returns The user's key pair
    */
-  public static async decryptOnBrowser(jwe: string, browserPrivateKey: CryptoKey, userEcdhPublicKey: CryptoKey | BufferSource, userEcdsaPublicKey?: CryptoKey | BufferSource): Promise<UserKeys> {
+  public static async decryptOnBrowser(jwe: string, browserPrivateKey: CryptoKey, userEcdhPublicKey: PublicKeySource, userEcdsaPublicKey?: PublicKeySource): Promise<UserKeys> {
     const payload: UserKeyPayload = await JWE.parseCompact(jwe).decrypt(Recipient.ecdhEs('org.cryptomator.hub.deviceKey', browserPrivateKey));
     return UserKeys.createFromJwe(payload, userEcdhPublicKey, userEcdsaPublicKey);
   }
@@ -158,7 +174,7 @@ export class UserKeys {
    * Pairs the decrypted private keys with the public keys the server claims to belong to them.
    * @throws {KeyPairMismatchError} if a public key does not belong to the corresponding private key
    */
-  private static async createFromJwe(jwe: UserKeyPayload, ecdhPublicKey: CryptoKey | BufferSource, ecdsaPublicKey?: CryptoKey | BufferSource): Promise<UserKeys> {
+  private static async createFromJwe(jwe: UserKeyPayload, ecdhPublicKey: PublicKeySource, ecdsaPublicKey?: PublicKeySource): Promise<UserKeys> {
     const ecdhKeyPair: CryptoKeyPair = {
       publicKey: await asPublicKey(ecdhPublicKey, UserKeys.ECDH_KEY_DESIGNATION),
       privateKey: await crypto.subtle.importKey('pkcs8', base64.decode(jwe.ecdhPrivateKey ?? jwe.key) as Uint8Array<ArrayBuffer>, UserKeys.ECDH_KEY_DESIGNATION, true, UserKeys.ECDH_PRIV_KEY_USAGES)
@@ -198,21 +214,19 @@ export class UserKeys {
   }
 
   /**
-   * Gets the base64-encoded ECDH public key in SPKI format.
-   * @returns base64-encoded public key
+   * Gets the public key that others encrypt secrets to, in the form it is published in.
+   * @returns The ECDH public key as JWK
    */
-  public async encodedEcdhPublicKey(): Promise<string> {
-    const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', this.ecdhKeyPair.publicKey));
-    return base64.encode(publicKey);
+  public async encryptionPublicJwk(): Promise<PublicJwk> {
+    return toPublicJwk(this.ecdhKeyPair.publicKey, 'ECDH-ES+A256KW');
   }
 
   /**
-   * Gets the base64-encoded ECDSA public key in SPKI format.
-   * @returns base64-encoded public key
+   * Gets the public key that others verify signatures with, in the form it is published in.
+   * @returns The ECDSA public key as JWK
    */
-  public async encodedEcdsaPublicKey(): Promise<string> {
-    const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', this.ecdsaKeyPair.publicKey));
-    return base64.encode(publicKey);
+  public async signingPublicJwk(): Promise<PublicJwk> {
+    return toPublicJwk(this.ecdsaKeyPair.publicKey, 'ES384');
   }
 
   /**
@@ -229,11 +243,11 @@ export class UserKeys {
 
   /**
    * Encrypts the user's private key using the given public key
-   * @param devicePublicKey The device's public key (DER-encoded)
+   * @param devicePublicKey The device's public key
    * @returns a JWE containing the PKCS#8-encoded private key
    * @see Recipient.ecdhEs
    */
-  public async encryptForDevice(devicePublicKey: CryptoKey | Uint8Array<ArrayBuffer>): Promise<string> {
+  public async encryptForDevice(devicePublicKey: PublicKeySource): Promise<string> {
     const publicKey = await asPublicKey(devicePublicKey, BrowserKeys.KEY_DESIGNATION);
     const payload = await this.prepareForEncryption();
     return JWE.build(payload).withRecipients(Recipient.ecdhEs('org.cryptomator.hub.deviceKey', publicKey)).toCompact();
@@ -334,9 +348,12 @@ export class BrowserKeys {
     return base16.encode(hash);
   }
 
-  public async encodedPublicKey() {
-    const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', this.keyPair.publicKey));
-    return base64.encode(publicKey);
+  /**
+   * Gets the public key of this browser, in the form it is published in.
+   * @returns The public key as JWK
+   */
+  public async publicJwk(): Promise<PublicJwk> {
+    return toPublicJwk(this.keyPair.publicKey, 'ECDH-ES+A256KW');
   }
 
 }
@@ -411,18 +428,48 @@ export class PinnedUserKeys {
 
 }
 
-// compares the EC points of two (public or private) EC keys; both keys must be extractable
-async function sameEcPoint(a: CryptoKey, b: CryptoKey): Promise<boolean> {
-  const [jwkA, jwkB] = await Promise.all([crypto.subtle.exportKey('jwk', a), crypto.subtle.exportKey('jwk', b)]);
+/**
+ * Compares the EC points of two (public or private) EC keys.
+ * @param a A key, which must be extractable
+ * @param b Another key, which must be extractable
+ * @returns Whether both keys are (or belong to) the same public key
+ */
+export async function sameEcPoint(a: CryptoKey | PublicJwk, b: CryptoKey | PublicJwk): Promise<boolean> {
+  const asJwk = (key: CryptoKey | PublicJwk) => key instanceof CryptoKey ? crypto.subtle.exportKey('jwk', key) : key;
+  const [jwkA, jwkB] = await Promise.all([asJwk(a), asJwk(b)]);
   return jwkA.crv === jwkB.crv && jwkA.x === jwkB.x && jwkA.y === jwkB.y;
 }
 
-export async function asPublicKey(publicKey: CryptoKey | BufferSource, keyDesignation: EcKeyImportParams, keyUsages: KeyUsage[] = []): Promise<CryptoKey> {
+/**
+ * Imports a public key, unless it already is.
+ * @param publicKey The public key
+ * @param keyDesignation What the key is going to be used for
+ * @param keyUsages The usages of the imported key
+ * @returns The imported key
+ * @throws Error if a JWK is bound to another algorithm than the one it is going to be used for
+ */
+export async function asPublicKey(publicKey: PublicKeySource, keyDesignation: EcKeyImportParams, keyUsages: KeyUsage[] = []): Promise<CryptoKey> {
   if (publicKey instanceof CryptoKey) {
     return publicKey;
+  } else if ('kty' in publicKey) {
+    const expectedAlg = keyDesignation.name === 'ECDSA' ? 'ES384' : 'ECDH-ES+A256KW';
+    if (publicKey.alg !== expectedAlg) {
+      throw new Error(`Key is bound to ${publicKey.alg}, not to ${expectedAlg}`);
+    }
+    // only the key itself is passed on, as browsers differ in which further parameters (such as alg) they accept:
+    return await crypto.subtle.importKey('jwk', { kty: publicKey.kty, crv: publicKey.crv, x: publicKey.x, y: publicKey.y }, keyDesignation, true, keyUsages);
   } else {
     return await crypto.subtle.importKey('spki', publicKey, keyDesignation, true, keyUsages);
   }
+}
+
+// the given (extractable) public key in the form it is published in
+async function toPublicJwk(publicKey: CryptoKey, alg: PublicJwk['alg']): Promise<PublicJwk> {
+  const jwk = await crypto.subtle.exportKey('jwk', publicKey);
+  if (jwk.kty !== 'EC' || jwk.crv !== 'P-384' || !jwk.x || !jwk.y) {
+    throw new Error('Not a P-384 public key');
+  }
+  return { kty: jwk.kty, crv: jwk.crv, alg: alg, x: jwk.x, y: jwk.y };
 }
 
 /**

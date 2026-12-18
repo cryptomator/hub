@@ -3,6 +3,7 @@ import AxiosStatic, { AxiosHeaders, AxiosRequestConfig, AxiosResponse } from 'ax
 import { JdenticonConfig, toSvg } from 'jdenticon';
 import authPromise from './auth';
 import { backendBaseURL } from './config';
+import { PublicJwk } from './crypto';
 import { JWTHeader } from './jwt';
 import { UTF8 } from './util';
 
@@ -79,7 +80,7 @@ export type DeviceDto = {
   id: string;
   name: string;
   type: 'BROWSER' | 'DESKTOP' | 'MOBILE';
-  publicKey: string;
+  publicKey?: PublicJwk; // legacy devices are listed without their key
   userPrivateKey: string;
   creationTime: Date;
   lastIpAddress?: string;
@@ -118,8 +119,8 @@ export type UserDto = {
   language?: string;
   devices: DeviceDto[];
   accessibleVaults: VaultDtoWithRole[];
-  ecdhPublicKey?: string;
-  ecdsaPublicKey?: string;
+  encryptionPublicKey?: PublicJwk;
+  signingPublicKey?: PublicJwk;
   privateKeys?: string;
   setupCode?: string;
 };
@@ -142,12 +143,12 @@ export type UserDtoWithDetails = UserDto & {
  * Represents a user who generated key pairs during the setup process.
  */
 export type ActivatedUser = UserDto & {
-  ecdhPublicKey: string;
-  ecdsaPublicKey: string;
+  encryptionPublicKey: PublicJwk;
+  signingPublicKey: PublicJwk;
 };
 
 export function didCompleteSetup<T extends UserDto>(user: T): user is T & ActivatedUser {
-  return user.ecdhPublicKey !== undefined && user.ecdsaPublicKey !== undefined;
+  return user.encryptionPublicKey !== undefined && user.signingPublicKey !== undefined;
 }
 
 export type GroupDto = {

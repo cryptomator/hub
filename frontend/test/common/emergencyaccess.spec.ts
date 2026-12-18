@@ -180,7 +180,7 @@ describe('Emergency Access', () => {
 /* ---------- MOCKS ---------- */
 
 async function createUserDto(id: string, publicKey: CryptoKey): Promise<ActivatedUser> {
-  const keyBytes = new Uint8Array(await crypto.subtle.exportKey('spki', publicKey));
+  const jwk = await crypto.subtle.exportKey('jwk', publicKey);
   return {
     type: 'USER',
     id: id,
@@ -189,7 +189,7 @@ async function createUserDto(id: string, publicKey: CryptoKey): Promise<Activate
     enabled: true,
     devices: [],
     accessibleVaults: [],
-    ecdhPublicKey: base64.encode(keyBytes),
-    ecdsaPublicKey: ''
+    encryptionPublicKey: { kty: 'EC', crv: 'P-384', alg: 'ECDH-ES+A256KW', x: jwk.x!, y: jwk.y! },
+    signingPublicKey: { kty: 'EC', crv: 'P-384', alg: 'ES384', x: jwk.x!, y: jwk.y! } // not used by these tests
   };
 }

@@ -11,7 +11,7 @@
           <p v-if="isUntrusted(member)" class="flex items-center gap-1 text-xs text-yellow-700">
             <ExclamationTriangleIcon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {{ t('grantPermissionDialog.warning.unverifiedUser') }}
-            <template v-if="member.ecdsaPublicKey">
+            <template v-if="member.signingPublicKey">
               ·
               <button type="button" :disabled="processing" class="rounded-sm font-medium underline hover:text-yellow-900 focus:outline-hidden focus:ring-2 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-50" @click="verify(member)">
                 {{ t('trustDetails.showSignDialogBtn') }}<span class="sr-only"> {{ member.name }}</span>
@@ -27,7 +27,7 @@
     <UntrustedRecipientsWarning v-if="untrustedUsers.length > 0" v-model:confirmed="confirmedUntrusted" require-confirmation class="mt-4">
       <p>
         {{ t('untrustedRecipientsWarning.untrustedUsers', [untrustedUsers.map(u => u.name).join(', ')]) }}
-        <template v-if="untrustedUsers.every(u => u.ecdsaPublicKey)">{{ t('grantPermissionDialog.warning.verifyToProceed') }}</template>
+        <template v-if="untrustedUsers.every(u => u.signingPublicKey)">{{ t('grantPermissionDialog.warning.verifyToProceed') }}</template>
       </p>
     </UntrustedRecipientsWarning>
     <SignUserKeysDialog v-if="verifyingUser" ref="signUserKeysDialog" :user="verifyingUser" @close="verifyingUser = undefined" @signed="refreshTrusts()" />
@@ -46,7 +46,6 @@
 <script setup lang="ts">
 import { DialogDescription } from '@headlessui/vue';
 import { ExclamationTriangleIcon } from '@heroicons/vue/20/solid';
-import { base64 } from '@scure/base';
 import { computed, nextTick, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import backend, { AccessGrant, ConflictError, MemberDto, NotFoundError, TrustDto, UserDto, VaultDto } from '../common/backend';
@@ -114,7 +113,7 @@ const untrustedUsers = computed(() => props.users.filter(isUntrusted));
 
 // recipients missing from the computed trust levels count as unverified:
 function isUntrusted(member: MemberDto & UserDto): boolean {
-  return !!member.ecdhPublicKey && !!trustLevels.value && (trustLevels.value.get(member.id) ?? -1) === -1;
+  return !!member.encryptionPublicKey && !!trustLevels.value && (trustLevels.value.get(member.id) ?? -1) === -1;
 }
 
 const grantPermissionErrorMessage = computed(() => {
@@ -163,9 +162,9 @@ async function giveUsersAccess(members: (MemberDto & UserDto)[]) {
   const me = await userdata.me;
   const tokens: AccessGrant[] = [];
   for (const member of members) {
-    if (member.ecdhPublicKey) { // some users might not have set up their key pair, so we can't share secrets with them yet
+    if (member.encryptionPublicKey) { // some users might not have set up their key pair, so we can't share secrets with them yet
       // never wrap "to myself" using a key from the (server-supplied) member list, only using my verified key:
-      const publicKey = member.id === me.id ? await userdata.ecdhPublicKey : base64.decode(member.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
+      const publicKey = member.id === me.id ? await userdata.ecdhPublicKey : member.encryptionPublicKey;
       const includeOwnerKeys = member.vaultRole === 'OWNER';
       const jwe = await props.vaultKeys.encryptForUser(publicKey, includeOwnerKeys);
       tokens.push({ userId: member.id, token: jwe });

@@ -1,6 +1,5 @@
-import { base64 } from '@scure/base';
 import backend, { DeviceDto, UserDto } from './backend';
-import { BrowserKeys, PinnedUserKeys, UserKeys } from './crypto';
+import { BrowserKeys, PinnedUserKeys, PublicJwk, UserKeys } from './crypto';
 import { JWE, Recipient } from './jwe';
 
 class UserData {
@@ -69,35 +68,28 @@ class UserData {
   /**
    * Gets the ECDH public key of the user, verified to belong to the private key decrypted in this browser.
    *
-   * Use this (and never the server-supplied `UserDto.ecdhPublicKey`) whenever a secret is encrypted "to oneself", e.g. the
+   * Use this (and never the server-supplied `UserDto.encryptionPublicKey`) whenever a secret is encrypted "to oneself", e.g. the
    * owner's access token of a new vault: the server is untrusted and could otherwise substitute an attacker's key.
-   * @returns SPKI-encoded ECDH public key
+   * @returns The ECDH public key
    * @throws {KeyPairMismatchError} if the server-supplied public key does not match the decrypted private key
    */
-  public get ecdhPublicKey(): Promise<Uint8Array<ArrayBuffer>> {
-    return this.#verifiedEcdhPublicKey();
-  }
-
-  async #verifiedEcdhPublicKey(): Promise<Uint8Array<ArrayBuffer>> {
-    const userKeys = await this.decryptUserKeysWithBrowser();
-    return new Uint8Array(await crypto.subtle.exportKey('spki', userKeys.ecdhKeyPair.publicKey));
+  public get ecdhPublicKey(): Promise<CryptoKey> {
+    return this.decryptUserKeysWithBrowser().then(userKeys => userKeys.ecdhKeyPair.publicKey);
   }
 
   // the unverified ECDH public key as stored on the server; only to be paired (and thereby verified) with the decrypted private key
-  get #claimedEcdhPublicKey(): Promise<Uint8Array<ArrayBuffer>> {
+  get #claimedEcdhPublicKey(): Promise<PublicJwk> {
     return this.me.then(me => {
-      if (!me.ecdhPublicKey) {
+      if (!me.encryptionPublicKey) {
         throw new Error('User not initialized.');
       }
-      return base64.decode(me.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
+      return me.encryptionPublicKey;
     });
   }
 
   // the unverified ECDSA public key as stored on the server (if available); only to be paired (and thereby verified) with the decrypted private key
-  get #claimedEcdsaPublicKey(): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    return this.me.then(me => {
-      return me.ecdsaPublicKey ? base64.decode(me.ecdsaPublicKey) as Uint8Array<ArrayBuffer> : undefined;
-    });
+  get #claimedEcdsaPublicKey(): Promise<PublicJwk | undefined> {
+    return this.me.then(me => me.signingPublicKey);
   }
 
   /**
@@ -230,9 +222,9 @@ class UserData {
    */
   private async addEcdsaKeyIfMissing(userKeys: UserKeys, browserKeys?: BrowserKeys, browser?: DeviceDto) {
     const me = await this.me;
-    if (me.setupCode && !me.ecdsaPublicKey) {
+    if (me.setupCode && !me.signingPublicKey) {
       const setupCode = await this.decryptSetupCode(userKeys);
-      me.ecdsaPublicKey = await userKeys.encodedEcdsaPublicKey();
+      me.signingPublicKey = await userKeys.signingPublicJwk();
       me.privateKeys = await userKeys.encryptWithSetupCode(setupCode);
       if (browserKeys && browser) {
         const thisBrowser = me.devices.find(device => device.id === browser.id);

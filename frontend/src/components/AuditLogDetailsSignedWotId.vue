@@ -43,7 +43,7 @@ import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import auditlog, { AuditEventSignedWotIdDto } from '../common/auditlog';
 import { UserDto } from '../common/backend';
-import { UserKeys, asPublicKey } from '../common/crypto';
+import { PublicJwk, UserKeys, asPublicKey, sameEcPoint } from '../common/crypto';
 import { JWT, JWTHeader } from '../common/jwt';
 import wot, { SignedKeys } from '../common/wot';
 
@@ -66,6 +66,12 @@ const signatureStatus = ref<SignatureStatus>(SignatureStatus.INVALID);
 const signedFingerprint = ref<string>();
 const currentFingerprint = ref<string>();
 
+// the signer's key is recorded as JWK, or as base64-encoded SubjectPublicKeyInfo by events from before keys were exchanged as JWKs
+function recordedSignerKey(): PublicJwk | Uint8Array<ArrayBuffer> {
+  const signerKey = props.event.signerKey;
+  return signerKey.startsWith('{') ? JSON.parse(signerKey) as PublicJwk : base64.decode(signerKey) as Uint8Array<ArrayBuffer>;
+}
+
 onMounted(async () => {
   const trustedUser = await auditlog.entityCache.getAuthority(props.event.userId) as UserDto;
   const signingUser = await auditlog.entityCache.getAuthority(props.event.signerId) as UserDto;
@@ -75,16 +81,20 @@ onMounted(async () => {
   }
 
   try {
-    const signerPublicKey = await asPublicKey(base64.decode(props.event.signerKey) as Uint8Array<ArrayBuffer>, UserKeys.ECDSA_KEY_DESIGNATION, UserKeys.ECDSA_PUB_KEY_USAGES);
+    const signerPublicKey = await asPublicKey(recordedSignerKey(), UserKeys.ECDSA_KEY_DESIGNATION, UserKeys.ECDSA_PUB_KEY_USAGES);
     const [header, signedKeys] = await JWT.parse(props.event.signature, signerPublicKey) as [JWTHeader, SignedKeys];
     if (header.iss !== props.event.signerId || header.sub !== props.event.userId) {
       // the signature is genuine but was issued for a different (signer, user) pair than the event claims:
       throw new Error('Signature does not match the attributed identities');
     }
-    signedFingerprint.value = await wot.computeFingerprint({ ecdhPublicKey: signedKeys.ecdhPublicKey, ecdsaPublicKey: signedKeys.ecdsaPublicKey });
-    if (props.event.signerKey === signingUser?.ecdsaPublicKey && signedFingerprint.value === currentFingerprint.value) {
+    signedFingerprint.value = await wot.computeFingerprint({
+      encryptionPublicKey: base64.decode(signedKeys.ecdhPublicKey) as Uint8Array<ArrayBuffer>,
+      signingPublicKey: base64.decode(signedKeys.ecdsaPublicKey) as Uint8Array<ArrayBuffer>
+    });
+    const signerKeyUnchanged = !!signingUser?.signingPublicKey && await sameEcPoint(signerPublicKey, signingUser.signingPublicKey);
+    if (signerKeyUnchanged && signedFingerprint.value === currentFingerprint.value) {
       signatureStatus.value = SignatureStatus.STILL_VALID;
-    } else if (props.event.signerKey !== signingUser?.ecdsaPublicKey) {
+    } else if (!signerKeyUnchanged) {
       signatureStatus.value = SignatureStatus.SIGNER_KEY_CHANGED;
     } else if (signedFingerprint.value !== currentFingerprint.value) {
       signatureStatus.value = SignatureStatus.SIGNED_KEY_CHANGED;

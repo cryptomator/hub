@@ -166,7 +166,6 @@
 <script setup lang="ts">
 import { DialogDescription } from '@headlessui/vue';
 import { CheckBadgeIcon, CheckCircleIcon, ExclamationCircleIcon, InformationCircleIcon } from '@heroicons/vue/20/solid';
-import { base64 } from '@scure/base';
 import * as R from 'remeda';
 import { computed, reactive, ref, Ref, toRaw, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -464,8 +463,8 @@ const unresolvedRecipientCount = computed(() => {
   return new Set([...props.recoveryProcess.details.newOwnerIds, ...props.recoveryProcess.details.newMemberIds].filter(id => !shownIds.has(id))).size;
 });
 
-// only users who will actually receive a key (i.e. have an ecdhPublicKey) are relevant for the warning:
-const untrustedSelected = computed(() => grantRelevantAuthorities.value.filter((a): a is UserDto => a.type === 'USER' && !!(a as UserDto).ecdhPublicKey && !!trustLevels.value && (trustLevels.value.get(a.id) ?? -1) === -1));
+// only users who will actually receive a key (i.e. have an encryptionPublicKey) are relevant for the warning:
+const untrustedSelected = computed(() => grantRelevantAuthorities.value.filter((a): a is UserDto => a.type === 'USER' && !!(a as UserDto).encryptionPublicKey && !!trustLevels.value && (trustLevels.value.get(a.id) ?? -1) === -1));
 
 // members of selected groups cannot be individually verified before completion:
 const selectedGroups = computed(() => grantRelevantAuthorities.value.filter(a => a.type === 'GROUP'));
@@ -902,7 +901,7 @@ async function commitPermissionChange(prepared: PreparedPermissionChange) {
     const accessGrants: AccessGrant[] = await Promise.all(
       prepared.usersToGrant.map(async u => {
         // never wrap "to myself" using a key from the (server-supplied) recipient list, only using my verified key:
-        const publicKey = u.id === props.me.id ? await userdata.ecdhPublicKey : base64.decode(u.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
+        const publicKey = u.id === props.me.id ? await userdata.ecdhPublicKey : u.encryptionPublicKey;
         const jwe = await prepared.vaultKeys.encryptForUser(publicKey, u.vaultRole === 'OWNER');
         progress.done++;
         return { userId: u.id, token: jwe };
@@ -983,7 +982,7 @@ async function verifyProcessInfo(process: RecoveryProcessDto): Promise<Record<st
       return undefined;
     }
     const councilMember = councilMembers[councilMemberId];
-    const publicKey = await asPublicKey(base64.decode(councilMember.ecdsaPublicKey) as Uint8Array<ArrayBuffer>, ECDSA_P384, ['verify']);
+    const publicKey = await asPublicKey(councilMember.signingPublicKey, ECDSA_P384, ['verify']);
     const [_header, payload] = await JWT.parse(recoveredKeyShare.signedProcessInfo, publicKey) as [JWTHeader, SignedProcessInfoPayload];
     if (payload.sub !== process.id || payload.iss !== councilMemberId) {
       console.error(`Invalid signed process info for council member ${councilMemberId}.`);

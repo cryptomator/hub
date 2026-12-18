@@ -8,9 +8,9 @@
 </template>
 
 <script setup lang="ts">
-import { base64 } from '@scure/base';
 import { onBeforeUnmount, onMounted } from 'vue';
 import backend, { AccessGrant, PendingAccessGrants, isUvfVault } from '../common/backend';
+import { PublicJwk } from '../common/crypto';
 import { UniversalVaultFormat } from '../common/universalVaultFormat';
 import userdata from '../common/userdata';
 import { unwrapVaultKeys } from '../common/vaultKeys';
@@ -49,7 +49,7 @@ const disqualifiedVaults = new Set<string>();
 onMounted(async () => {
   // Only fully set-up users can grant: we need their private keys to unwrap and re-wrap vault keys.
   const me = await userdata.me;
-  if (!me.ecdhPublicKey) {
+  if (!me.encryptionPublicKey) {
     return;
   }
   running = true;
@@ -126,14 +126,13 @@ async function processVault(vaultId: string, candidateUserIds: string[]): Promis
     if (candidate.id === me.id) {
       continue; // never grant to self
     }
-    if (candidate.type !== 'USER' || !candidate.ecdhPublicKey || !candidate.ecdsaPublicKey) {
+    if (candidate.type !== 'USER' || !candidate.encryptionPublicKey || !candidate.signingPublicKey) {
       continue; // groups / not-yet-set-up users can't receive a key
     }
-    if (!await isTrusted(candidate.id, candidate.ecdhPublicKey, candidate.ecdsaPublicKey, trustThreshold)) {
+    if (!await isTrusted(candidate.id, candidate.encryptionPublicKey, candidate.signingPublicKey, trustThreshold)) {
       continue; // no usable / sufficiently-short trust path to this user (yet) — retried next cycle
     }
-    const publicKey = base64.decode(candidate.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
-    const token = await vaultKeys.encryptForUser(publicKey); // member-level access; recovery keys are never auto-shared
+    const token = await vaultKeys.encryptForUser(candidate.encryptionPublicKey); // member-level access; recovery keys are never auto-shared
     grants.push({ userId: candidate.id, token });
   }
   if (grants.length === 0) {
@@ -149,11 +148,11 @@ async function processVault(vaultId: string, candidateUserIds: string[]): Promis
  * verified — including that it attests the candidate's actual public keys.
  *
  * @param userId the candidate's id
- * @param ecdhPublicKey the candidate's ECDH public key (base64), as the server reports it
- * @param ecdsaPublicKey the candidate's ECDSA public key (base64), as the server reports it
+ * @param encryptionPublicKey the candidate's ECDH public key, as the server reports it
+ * @param signingPublicKey the candidate's ECDSA public key, as the server reports it
  * @param trustThreshold the vault's trust threshold: the maximum signature-chain length up to which a candidate is trusted
  */
-async function isTrusted(userId: string, ecdhPublicKey: string, ecdsaPublicKey: string, trustThreshold: number): Promise<boolean> {
+async function isTrusted(userId: string, encryptionPublicKey: PublicJwk, signingPublicKey: PublicJwk, trustThreshold: number): Promise<boolean> {
   const trust = await backend.trust.get(userId);
   if (!trust || trust.signatureChain.length > trustThreshold) {
     return false; // no trust path, or the candidate is too distant
@@ -162,7 +161,7 @@ async function isTrusted(userId: string, ecdhPublicKey: string, ecdsaPublicKey: 
     // Verifies the chain starts at my key, that each signer attested the next signer's identity (iss/sub linkage up to
     // the candidate's id), and that it ends at the candidate's reported keys; throws on any mismatch, which would mean
     // the server tried to feed us a forged or replayed chain or substitute a key.
-    await wot.verify(trust.signatureChain, userId, { ecdhPublicKey, ecdsaPublicKey });
+    await wot.verify(trust.signatureChain, userId, { encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey });
     return true;
   } catch (error) {
     console.warn(`Refusing automatic grant to ${userId}: trust chain verification failed.`, error);

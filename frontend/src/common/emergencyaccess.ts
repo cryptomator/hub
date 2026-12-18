@@ -60,8 +60,7 @@ export class EmergencyAccess {
       const payload: KeySharePayload = {
         keyShare: base64.encode(shares[i])
       };
-      const keyBytes = base64.decode(recipient.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
-      const key = await asPublicKey(keyBytes, UserKeys.ECDH_KEY_DESIGNATION);
+      const key = await asPublicKey(recipient.encryptionPublicKey, UserKeys.ECDH_KEY_DESIGNATION);
       const ctx = EmergencyAccess.keyShareContext(vaultId, recipient.id);
       result[recipient.id] = await JWE.build(payload, { ctx: ctx, crit: ['ctx'] }).withRecipients(Recipient.ecdhEs('', key)).toCompact();
     }
@@ -82,8 +81,7 @@ export class EmergencyAccess {
     const jwk = await crypto.subtle.exportKey('jwk', processKeyPair.privateKey);
     const payload: ProcessPrivateKeyPayload = { privateKey: jwk };
     for (const member of councilMembers) {
-      const keyBytes = base64.decode(member.ecdhPublicKey) as Uint8Array<ArrayBuffer>;
-      const key = await asPublicKey(keyBytes, UserKeys.ECDH_KEY_DESIGNATION);
+      const key = await asPublicKey(member.encryptionPublicKey, UserKeys.ECDH_KEY_DESIGNATION);
       const ctx = EmergencyAccess.processKeyContext(processId, member.id);
       encryptedPrivateKeys.set(member.id, await JWE.build(payload, { ctx: ctx, crit: ['ctx'] }).withRecipients(Recipient.ecdhEs('', key)).toCompact());
     }

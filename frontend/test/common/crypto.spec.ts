@@ -1,6 +1,6 @@
 import { base64, base64urlnopad } from '@scure/base';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { KeyPairMismatchError, PinnedUserKeys, UnwrapKeyError, UserKeys, getJwkThumbprint, getJwkThumbprintStr } from '../../src/common/crypto';
+import { KeyPairMismatchError, PinnedUserKeys, UnwrapKeyError, UserKeys, getJwkThumbprint, getJwkThumbprintStr, sameEcPoint } from '../../src/common/crypto';
 import { JWE, Recipient } from '../../src/common/jwe';
 
 // key coordinates from MDN examples:
@@ -143,10 +143,23 @@ describe('crypto', () => {
         expect(jwe).not.toBeNull();
       });
 
-      it('encodedEcdhPublicKey() creates PEM-like string', async () => {
-        const result = await userKeys.encodedEcdhPublicKey();
+      it('encryptionPublicJwk() yields the ECDH public key bound to ECDH-ES+A256KW', async () => {
+        const result = await userKeys.encryptionPublicJwk();
 
-        expect(result).to.eq('MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAESzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQhHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL+WLKjnGjQAw0rNGy5V29+aV+yseW');
+        expect(result).to.deep.eq({
+          kty: 'EC',
+          crv: 'P-384',
+          alg: 'ECDH-ES+A256KW',
+          x: 'SzrRXmyI8VWFJg1dPUNbFcc9jZvjZEfH7ulKI1UkXAltd7RGWrcfFxqyGPcwu6AQ',
+          y: 'hHUag3OvDzEr0uUQND4PXHQTXP5IDGdYhJhL-WLKjnGjQAw0rNGy5V29-aV-yseW'
+        });
+      });
+
+      it('signingPublicJwk() yields the ECDSA public key bound to ES384', async () => {
+        const result = await userKeys.signingPublicJwk();
+
+        expect(result.alg).to.eq('ES384');
+        await expect(sameEcPoint(result, aliceEcdsa.publicKey)).resolves.toBe(true);
       });
 
       it('encryptWithSetupCode() creates JWE', async () => {

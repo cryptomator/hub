@@ -238,7 +238,6 @@
 <script setup lang="ts">
 import { ExclamationTriangleIcon, PlusIcon, XMarkIcon } from '@heroicons/vue/20/solid';
 import { ArchiveBoxIcon, KeyIcon } from '@heroicons/vue/24/outline';
-import { base64 } from '@scure/base';
 import * as R from 'remeda';
 import { computed, nextTick, onMounted, ref, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -330,7 +329,7 @@ const canShowRecoveryKey = computed(() => canManageVault.value && (vaultFormat8.
 const canAddMembers = computed(() => !vault.value?.archived && !licenseViolated.value);
 const requiringAccessGrantIds = computed(() => new Set(membersRequiringAccessGrant.value.map(m => m.id)));
 // members is loaded once; someone who completed setup since then already shows up in the requiring list
-const membersWaitingForSetup = computed(() => Object.values(members.value).filter(m => m.type === 'USER' && !m.ecdhPublicKey && m.id !== me.value?.id && !requiringAccessGrantIds.value.has(m.id)));
+const membersWaitingForSetup = computed(() => Object.values(members.value).filter(m => m.type === 'USER' && !m.encryptionPublicKey && m.id !== me.value?.id && !requiringAccessGrantIds.value.has(m.id)));
 const showsUnconfirmedMembers = computed(() => ownsVault.value && !licenseViolated.value && !vaultRecoveryRequired.value && !vault.value?.archived);
 // the grant list carries the effective role (e.g. owner via a group); the role menu shows and changes the direct one, like for confirmed members
 const unconfirmedMembers = computed(() => showsUnconfirmedMembers.value ? [
@@ -628,7 +627,7 @@ function permissionGranted() {
   for (const user of membersRequiringAccessGrant.value) {
     const member = members.value[user.id];
     if (member?.type === 'USER') {
-      members.value[user.id] = { ...member, ecdhPublicKey: user.ecdhPublicKey, ecdsaPublicKey: user.ecdsaPublicKey };
+      members.value[user.id] = { ...member, encryptionPublicKey: user.encryptionPublicKey, signingPublicKey: user.signingPublicKey };
     }
   }
   membersRequiringAccessGrant.value = [];
@@ -658,7 +657,7 @@ async function searchAuthority(query: string): Promise<AuthorityDto[]> {
 
 // unconfirmed members get their keys only through the confirm step, which then applies their new role
 function roleUpdateRewrapsKeys(member: MemberDto) {
-  return !!uvfVault.value && member.type == 'USER' && !!member.ecdhPublicKey && !requiringAccessGrantIds.value.has(member.id);
+  return !!uvfVault.value && member.type == 'USER' && !!member.encryptionPublicKey && !requiringAccessGrantIds.value.has(member.id);
 }
 
 async function requestUpdateMemberRole(member: MemberDto, role: VaultRole) {
@@ -692,9 +691,9 @@ async function updateMemberRole(member: MemberDto, role: VaultRole, rewrapsKeys:
     if (updatedMember) {
       updatedMember.vaultRole = role;
     }
-    if (rewrapsKeys && uvfVault.value && member.type == 'USER' && member.ecdhPublicKey) {
+    if (rewrapsKeys && uvfVault.value && member.type == 'USER' && member.encryptionPublicKey) {
       const includeOwnerKeys = role == 'OWNER';
-      const updatedAccessToken = await uvfVault.value.encryptForUser(base64.decode(member.ecdhPublicKey) as Uint8Array<ArrayBuffer>, includeOwnerKeys);
+      const updatedAccessToken = await uvfVault.value.encryptForUser(member.encryptionPublicKey, includeOwnerKeys);
       await backend.vaults.grantAccess(props.vaultId, { userId: member.id, token: updatedAccessToken });
     }
     // the confirm step wraps the keys according to the (effective) roles in this list, which the update may have changed, also for group members
