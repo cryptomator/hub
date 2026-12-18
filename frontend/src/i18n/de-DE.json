@@ -635,6 +635,7 @@
   "vaultDetails.emergencyAccess.fix": "Korrigieren",
   "vaultDetails.error.licenseViolated": "Deine Cryptomator Hub Lizenz hat die Anzahl der verfügbaren Sitze überschritten oder ist abgelaufen. Bitte informiere einen Hub-Administrator, um die Lizenz zu erneuern oder zu erweitern.",
   "vaultDetails.error.reactivateFailed": "Deine Cryptomator Hub-Lizenz hat die Anzahl der verfügbaren Sitze überschritten. Die Reaktivierung dieses Tresors würde das Limit überschreiten. Bitte informiere einen Hub-Administrator, um die Lizenz zu erweitern.",
+  "vaultDetails.error.unsupportedVaultFormat": "Diese Version von Cryptomator Hub unterstützt das Format dieses Tresors nicht. Möglicherweise wurde sie mit einer nicht produktiven Version des Tresorformats erstellt und kann hier nicht verwaltet werden.",
   "vaultDetails.recoverVault.title": "Du hast dein Konto zurückgesetzt!",
   "vaultDetails.recoverVault.description": "Um wieder Zugriff auf den Tresor zu erhalten, musst du deinen Zugriff mit dem Recovery Key wiederherstellen oder ein anderer Eigentümer muss die Zugriffsrechte aktualisieren.",
   "vaultList.title": "Tresore",
