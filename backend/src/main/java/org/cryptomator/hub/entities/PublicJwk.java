@@ -12,8 +12,11 @@ import org.hibernate.annotations.Immutable;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigInteger;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECPoint;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 
 /**
@@ -76,6 +79,40 @@ public record PublicJwk(@JsonProperty("kty") String kty,
 	}
 
 	/**
+	 * Converts a key from the format used before keys were exchanged as JWKs, which released apps still send.
+	 *
+	 * @param spki a P-384 public key as base64-encoded SubjectPublicKeyInfo
+	 * @param alg  the JOSE algorithm the key is bound to
+	 * @return the key
+	 * @throws IllegalArgumentException if the input is not a P-384 public key
+	 * @deprecated to be removed in Hub 3.0.0, together with the support for apps sending their keys in this format
+	 */
+	@Deprecated(since = "2.3.0", forRemoval = true)
+	public static PublicJwk fromSpki(String spki, String alg) {
+		try {
+			var der = Base64.getDecoder().decode(spki);
+			if (!(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(der)) instanceof ECPublicKey key)) {
+				throw new IllegalArgumentException("Not an EC key");
+			}
+			// a key on another curve does not survive the validation of the point:
+			return new PublicJwk("EC", alg, "P-384", encodeCoordinate(key.getW().getAffineX()), encodeCoordinate(key.getW().getAffineY()));
+		} catch (GeneralSecurityException e) {
+			throw new IllegalArgumentException("Not a public key", e);
+		}
+	}
+
+	/**
+	 * Converts this key to the format used before keys were exchanged as JWKs, which released apps still expect.
+	 *
+	 * @return the key as base64-encoded SubjectPublicKeyInfo
+	 * @deprecated to be removed in Hub 3.0.0, together with the support for apps expecting keys in this format
+	 */
+	@Deprecated(since = "2.3.0", forRemoval = true)
+	public String toSpki() {
+		return Base64.getEncoder().encodeToString(toEcPublicKey().getEncoded());
+	}
+
+	/**
 	 * Serializes this key, such that equal keys yield equal results.
 	 *
 	 * @return the JWK as compact JSON with its members in lexicographic order
@@ -105,6 +142,18 @@ public record PublicJwk(@JsonProperty("kty") String kty,
 			throw new IllegalArgumentException("Coordinate of unexpected length");
 		}
 		return new ECPoint(new BigInteger(1, xBytes), new BigInteger(1, yBytes));
+	}
+
+	// big-endian, unsigned, of full length (RFC 7518, Section 6.2.1.2)
+	private static String encodeCoordinate(BigInteger value) {
+		if (value.signum() < 0 || value.bitLength() > P384_COORDINATE_LEN * Byte.SIZE) {
+			throw new IllegalArgumentException("Coordinate out of range");
+		}
+		var bytes = value.toByteArray(); // two's complement: may be shorter or carry a leading zero byte
+		var len = Math.min(bytes.length, P384_COORDINATE_LEN);
+		var result = new byte[P384_COORDINATE_LEN];
+		System.arraycopy(bytes, bytes.length - len, result, P384_COORDINATE_LEN - len, len);
+		return Base64.getUrlEncoder().withoutPadding().encodeToString(result);
 	}
 
 	// only the canonical encoding (no padding, no stray bits) is accepted, as it is part of the JSON representation that keys are compared by

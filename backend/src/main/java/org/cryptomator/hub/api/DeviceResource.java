@@ -2,6 +2,12 @@ package org.cryptomator.hub.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jspecify.annotations.Nullable;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
@@ -39,6 +45,7 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.NoCache;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -254,11 +261,36 @@ public class DeviceResource {
 		return false;
 	}
 
+	/**
+	 * Reads the public key of a device, which released apps still send as base64-encoded SubjectPublicKeyInfo instead of a JWK.
+	 *
+	 * @deprecated to be removed in Hub 3.0.0, from when on a device's key is only accepted as JWK
+	 */
+	@Deprecated(since = "2.3.0", forRemoval = true)
+	@SuppressWarnings("removal")
+	@RegisterForReflection // instantiated by Jackson; explicit, as the native image is not covered by tests
+	static class DeviceKeyDeserializer extends JsonDeserializer<PublicJwk> {
+
+		@Override
+		public PublicJwk deserialize(JsonParser parser, DeserializationContext ctx) throws IOException {
+			if (!parser.hasToken(JsonToken.VALUE_STRING)) {
+				return ctx.readValue(parser, PublicJwk.class);
+			}
+			var spki = parser.getText();
+			try {
+				return PublicJwk.fromSpki(spki, PublicJwk.ECDH_ES_A256KW);
+			} catch (IllegalArgumentException _) {
+				throw ctx.weirdStringException(spki, PublicJwk.class, "not a P-384 public key");
+			}
+		}
+
+	}
+
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record DeviceDto(@JsonProperty("id") @ValidId String id,
 							@JsonProperty("name") @NoHtmlOrScriptChars @NotBlank String name,
 							@JsonProperty("type") Device.Type type,
-							@JsonProperty("publicKey") @NotNull PublicJwk publicKey,
+							@JsonProperty("publicKey") @JsonDeserialize(using = DeviceKeyDeserializer.class) @NotNull PublicJwk publicKey,
 							@JsonProperty("userPrivateKey") @NotNull @ValidJWE String userPrivateKeys, // singular name for history reasons (don't break client compatibility)
 							@JsonProperty("owner") @ValidId String ownerId,
 							@JsonProperty("creationTime") Instant creationTime,

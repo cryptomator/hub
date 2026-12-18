@@ -54,6 +54,35 @@ class PublicJwkTest {
 		Assertions.assertEquals(384, key.getParams().getCurve().getField().getFieldSize());
 	}
 
+	@Test
+	@DisplayName("a SubjectPublicKeyInfo is converted to a JWK with coordinates of full length")
+	@SuppressWarnings("removal")
+	void testFromSpki() {
+		var jwk = PublicJwk.fromSpki(TestKeys.spki(6), "ECDH-ES+A256KW"); // y starts with a zero byte
+
+		Assertions.assertEquals(TestKeys.ecdh(6), jwk);
+	}
+
+	@Test
+	@DisplayName("a key is converted back to the SubjectPublicKeyInfo it stems from")
+	@SuppressWarnings("removal")
+	void testToSpki() {
+		Assertions.assertEquals(TestKeys.spki(6), TestKeys.es384(6).toSpki());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@DisplayName("a SubjectPublicKeyInfo that is not a P-384 public key is rejected")
+	@CsvSource(delimiter = '|', textBlock = """
+			not base64             | {"kty":"EC"}
+			not a key              | bm90IGEga2V5
+			P-256 key              | MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgnT4FRLRTryx2z3q9KYYEcYPktdSAJhqOGyqVejSCub1VODlCafL4C+7uphxlVzp5kfSK6cVg+yH9CGeTN1QKA==
+			point not on the curve | MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEmqWB7aNKQyE7pIj6WLKsdZpB9Y5KfnG0HycjZS+HR5xh15/B1ILcOFhqYUmrOJEnStzgiN/duUcgB3IAyGFAU9Aehe7jK8+rlqdciopjIHwLtp9Epz+UnYcG6H23uuou
+			""")
+	@SuppressWarnings("removal")
+	void testFromInvalidSpki(String description, String spki) {
+		Assertions.assertThrows(IllegalArgumentException.class, () -> PublicJwk.fromSpki(spki, "ES384"));
+	}
+
 	// x and y are the coordinates of a point on P-384
 	@ParameterizedTest(name = "{0}")
 	@DisplayName("a JWK that is not a supported public key is rejected")

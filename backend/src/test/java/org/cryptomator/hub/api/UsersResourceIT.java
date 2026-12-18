@@ -109,6 +109,7 @@ class UsersResourceIT {
 					.body("encryptionPublicKey.y", is(TestKeys.ecdh(1).y()))
 					.body("signingPublicKey.alg", is("ES384"))
 					.body("signingPublicKey.x", is(TestKeys.es384(2).x()))
+					.body("publicKey", is(TestKeys.spki(1))) // deprecated, read by released apps
 					.body("devices.flatten()", empty());
 		}
 
@@ -294,12 +295,13 @@ class UsersResourceIT {
 		@Test
 		@DisplayName("PUT /users/me returns 201 and stores keys given as JWKs")
 		void testPutMeWithKeys() throws SQLException {
-			// further members, as added by the Web Crypto API, are neither rejected nor stored:
+			// further members, as added by the Web Crypto API, are neither rejected nor stored; the same goes for the deprecated "publicKey", which clients may send back:
 			var body = """
 					{
 						"id": "user2",
 						"name": "User Name 2",
 						"email": "user2@example.com",
+						"publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE",
 						"encryptionPublicKey": {"kty": "EC", "crv": "P-384", "x": "%s", "y": "%s", "alg": "ECDH-ES+A256KW", "ext": true, "key_ops": []},
 						"signingPublicKey": {"kty": "EC", "crv": "P-384", "x": "%s", "y": "%s", "alg": "ES384"},
 						"privateKeys": "a.b.c.d.e",

@@ -121,6 +121,19 @@ public final class UserDto extends AuthorityDto {
 		return signingPublicKey;
 	}
 
+	/**
+	 * Gets the encryption key in the format used before keys were exchanged as JWKs. Released apps read it when registering a device.
+	 *
+	 * @return the encryption key as base64-encoded SubjectPublicKeyInfo
+	 * @deprecated to be removed in Hub 3.0.0, use {@link #getEncryptionPublicKey()}
+	 */
+	@Deprecated(forRemoval = true)
+	@SuppressWarnings("removal")
+	@JsonProperty(value = "publicKey", access = JsonProperty.Access.READ_ONLY)
+	public @Nullable String getPublicKey() {
+		return encryptionPublicKey == null ? null : encryptionPublicKey.toSpki();
+	}
+
 	@JsonProperty("privateKeys")
 	public @Nullable String getPrivateKeys() {
 		return privateKeys;

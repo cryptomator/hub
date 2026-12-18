@@ -43,4 +43,16 @@ public final class TestKeys {
 		return new PublicJwk("EC", PublicJwk.ES384, "P-384", P384_POINTS[n - 1][0], P384_POINTS[n - 1][1]);
 	}
 
+	/**
+	 * Gets one of the P-384 keys in the format used before keys were exchanged as JWKs.
+	 *
+	 * @param n the number of the key, 1 to 6
+	 * @return the key as base64-encoded SubjectPublicKeyInfo
+	 */
+	public static String spki(int n) {
+		// the DER encoding up to the point's coordinates is 24 bytes long, so its base64 encoding ends at a byte boundary
+		var coordinates = P384_POINTS[n - 1][0] + P384_POINTS[n - 1][1];
+		return "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE" + coordinates.replace('-', '+').replace('_', '/');
+	}
+
 }

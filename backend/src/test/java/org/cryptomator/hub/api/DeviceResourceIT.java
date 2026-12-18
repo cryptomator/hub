@@ -94,16 +94,42 @@ public class DeviceResourceIT {
 
 		@Test
 		@Order(1)
-		@DisplayName("PUT /devices/deviceZ returns 400 (key is not a JWK)")
-		void testCreateWithSpki() {
+		@DisplayName("PUT /devices/deviceZ returns 400 (key is neither a JWK nor a SubjectPublicKeyInfo)")
+		void testCreateWithMalformedKey() {
 			var body = """
 					{"id": "deviceZ", "name": "Computer Z", "type": "DESKTOP", "userPrivateKey": "jwe.jwe.jwe.user1.deviceZ",
-					"publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEx2q3pSQNZIcHe00UGkG3fgXgWh2elFL/AYN1219i28xJjOAxzO1IveWrzyv0yM+OVuxJrC1tjQN/YOduChboUbiw2cbcpqvD1iLQcqpRq7Nblz4FYtExe9kxdY2hSPt4"}
+					"publicKey": "bm90IGEga2V5"}
 					""";
 
 			given().contentType(ContentType.JSON).body(body)
 					.when().put("/devices/{deviceId}", "deviceZ")
 					.then().statusCode(400);
+		}
+
+		@Test
+		@Order(1)
+		@DisplayName("PUT /devices/deviceS returns 201 and stores a JWK, if a released app sends its key as SubjectPublicKeyInfo")
+		void testCreateWithSpki() throws SQLException {
+			var body = """
+					{"id": "deviceS", "name": "Computer S", "type": "DESKTOP", "userPrivateKey": "jwe.jwe.jwe.user1.deviceS", "publicKey": "%s"}
+					""".formatted(TestKeys.spki(5));
+			try {
+				given().contentType(ContentType.JSON).body(body)
+						.when().put("/devices/{deviceId}", "deviceS")
+						.then().statusCode(201);
+
+				given().when().get("/devices/{deviceId}", "deviceS")
+						.then().statusCode(200)
+						.body("publicKey.alg", is("ECDH-ES+A256KW"))
+						.body("publicKey.x", is(TestKeys.ecdh(5).x()))
+						.body("publicKey.y", is(TestKeys.ecdh(5).y()));
+			} finally {
+				try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+					s.execute("""
+							DELETE FROM "device" WHERE "id" = 'deviceS';
+							""");
+				}
+			}
 		}
 
 		@Test

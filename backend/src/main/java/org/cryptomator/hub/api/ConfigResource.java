@@ -29,7 +29,7 @@ public class ConfigResource {
 	 *     <li>3: HTTP 402 Payment Required on exceeded seats (Hub 1.3.4)</li>
 	 *     <li>4: Hub 1.4.0</li>
 	 *     <li>5: Universal Vault Format: {@code /vaults/{vaultId}/uvf/*}, access tokens may contain a UVF member key</li>
-	 *     <li>6: public keys of users and devices are JWKs bound to a JOSE algorithm ({@code encryptionPublicKey}, {@code signingPublicKey}, {@code publicKey})</li>
+	 *     <li>6: public keys of users and devices are JWKs bound to a JOSE algorithm ({@code encryptionPublicKey}, {@code signingPublicKey}, {@code publicKey}). For released apps, the key of a device is still accepted as base64-encoded SubjectPublicKeyInfo, and a user's deprecated {@code publicKey} is still reported in that format.</li>
 	 * </ul>
 	 */
 	static final int API_LEVEL = 6;
