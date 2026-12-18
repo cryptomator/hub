@@ -91,7 +91,7 @@ import java.util.stream.Stream;
 		FROM User u
 			INNER JOIN EffectiveVaultAccess eva ON eva.id.authorityId = u.id
 			LEFT JOIN AccessToken token ON token.id.vaultId = eva.id.vaultId AND token.id.userId = u.id
-			WHERE eva.id.vaultId = :vaultId AND token.vault IS NULL AND u.ecdhPublicKey IS NOT NULL AND u.enabled
+			WHERE eva.id.vaultId = :vaultId AND token.vault IS NULL AND u.encryptionPublicKey IS NOT NULL AND u.enabled
 		""",
 		resultClass = EffectiveVaultAccess.UserWithRole.class
 )
@@ -103,7 +103,7 @@ import java.util.stream.Stream;
 			INNER JOIN AccessToken callerToken ON callerToken.id.vaultId = eva.id.vaultId AND callerToken.id.userId = :currentUser
 			INNER JOIN EffectiveVaultAccess callerAccess ON callerAccess.id.vaultId = eva.id.vaultId AND callerAccess.id.authorityId = :currentUser
 			LEFT JOIN AccessToken token ON token.id.vaultId = eva.id.vaultId AND token.id.userId = u.id
-			WHERE v.archived = false AND token.vault IS NULL AND u.ecdhPublicKey IS NOT NULL AND u.enabled
+			WHERE v.archived = false AND token.vault IS NULL AND u.encryptionPublicKey IS NOT NULL AND u.enabled
 			GROUP BY eva.id.vaultId, eva.id.authorityId
 			HAVING every(eva.id.role <> OWNER)
 		""",

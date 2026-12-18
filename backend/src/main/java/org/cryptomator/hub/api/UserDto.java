@@ -4,8 +4,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import jakarta.validation.constraints.NotNull;
+import org.cryptomator.hub.entities.PublicJwk;
 import org.cryptomator.hub.entities.User;
-import org.cryptomator.hub.validation.OnlyBase64Chars;
 import org.cryptomator.hub.validation.ValidJWE;
 import org.jspecify.annotations.Nullable;
 
@@ -21,8 +21,8 @@ public final class UserDto extends AuthorityDto {
 	private final boolean enabled;
 	private final @Nullable Boolean onboardingCompleted;
 	private final Set<DeviceResource.DeviceDto> devices;
-	private final @Nullable String ecdhPublicKey;
-	private final @Nullable String ecdsaPublicKey;
+	private final @Nullable PublicJwk encryptionPublicKey;
+	private final @Nullable PublicJwk signingPublicKey;
 	private final @Nullable String privateKeys;
 	private final @Nullable String setupCode;
 
@@ -38,10 +38,8 @@ public final class UserDto extends AuthorityDto {
 			@JsonProperty("enabled") boolean enabled,
 			@JsonProperty("onboardingCompleted") @Nullable Boolean onboardingCompleted,
 			@JsonProperty("devices") Set<DeviceResource.DeviceDto> devices,
-			// Accept either "ecdhPublicKey" or the legacy "publicKey" on input
-			@Nullable @JsonProperty("ecdhPublicKey") @OnlyBase64Chars String ecdhPublicKey,
-			@Nullable @JsonProperty("publicKey") @OnlyBase64Chars String publicKey,
-			@Nullable @JsonProperty("ecdsaPublicKey") @OnlyBase64Chars String ecdsaPublicKey,
+			@Nullable @JsonProperty("encryptionPublicKey") PublicJwk encryptionPublicKey,
+			@Nullable @JsonProperty("signingPublicKey") PublicJwk signingPublicKey,
 			// Accept either "privateKeys" or the legacy "privateKey" on input
 			@Nullable @JsonProperty("privateKeys") @ValidJWE String privateKeys,
 			@Nullable @JsonProperty("privateKey") @ValidJWE String privateKey,
@@ -54,8 +52,8 @@ public final class UserDto extends AuthorityDto {
 		this.enabled = enabled;
 		this.onboardingCompleted = onboardingCompleted;
 		this.devices = devices;
-		this.ecdhPublicKey = ecdhPublicKey != null ? ecdhPublicKey : publicKey;
-		this.ecdsaPublicKey = ecdsaPublicKey;
+		this.encryptionPublicKey = encryptionPublicKey;
+		this.signingPublicKey = signingPublicKey;
 		this.privateKeys = privateKeys != null ? privateKeys : privateKey;
 		this.setupCode = setupCode;
 	}
@@ -71,11 +69,11 @@ public final class UserDto extends AuthorityDto {
 			boolean enabled,
 			@Nullable Boolean onboardingCompleted,
 			Set<DeviceResource.DeviceDto> devices,
-			@Nullable String ecdhPublicKey,
-			@Nullable String ecdsaPublicKey,
+			@Nullable PublicJwk encryptionPublicKey,
+			@Nullable PublicJwk signingPublicKey,
 			@Nullable String privateKeys,
 			@Nullable String setupCode) {
-		this(id, name, pictureUrl, email, firstName, lastName, language, enabled, onboardingCompleted, devices, ecdhPublicKey, ecdhPublicKey, ecdsaPublicKey, privateKeys, privateKeys, setupCode);
+		this(id, name, pictureUrl, email, firstName, lastName, language, enabled, onboardingCompleted, devices, encryptionPublicKey, signingPublicKey, privateKeys, privateKeys, setupCode);
 	}
 
 	@JsonProperty("email")
@@ -113,25 +111,14 @@ public final class UserDto extends AuthorityDto {
 		return devices;
 	}
 
-	@JsonProperty("ecdhPublicKey")
-	public @Nullable String getEcdhPublicKey() {
-		return ecdhPublicKey;
+	@JsonProperty("encryptionPublicKey")
+	public @Nullable PublicJwk getEncryptionPublicKey() {
+		return encryptionPublicKey;
 	}
 
-	/**
-	 * Same as {@link #ecdhPublicKey}, kept for compatibility purposes
-	 *
-	 * @deprecated to be removed in Hub 2.0.0, tracked in <a href="https://github.com/cryptomator/hub/issues/316">#316</a>
-	 */
-	@Deprecated(forRemoval = true)
-	@JsonProperty("publicKey")
-	public @Nullable String getPublicKey() {
-		return ecdhPublicKey;
-	}
-
-	@JsonProperty("ecdsaPublicKey")
-	public @Nullable String getEcdsaPublicKey() {
-		return ecdsaPublicKey;
+	@JsonProperty("signingPublicKey")
+	public @Nullable PublicJwk getSigningPublicKey() {
+		return signingPublicKey;
 	}
 
 	@JsonProperty("privateKeys")
@@ -167,8 +154,8 @@ public final class UserDto extends AuthorityDto {
 				user.isEnabled(),
 				user.isOnboardingCompleted(),
 				devices,
-				user.getEcdhPublicKey(),
-				user.getEcdsaPublicKey(),
+				user.getEncryptionPublicKey(),
+				user.getSigningPublicKey(),
 				user.getPrivateKeys(),
 				user.getSetupCode());
 	}
@@ -193,8 +180,8 @@ public final class UserDto extends AuthorityDto {
 				user.isEnabled(),
 				onboardingCompleted,
 				Set.of(),
-				user.getEcdhPublicKey(),
-				user.getEcdsaPublicKey(),
+				user.getEncryptionPublicKey(),
+				user.getSigningPublicKey(),
 				null,
 				null);
 	}

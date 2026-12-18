@@ -87,9 +87,9 @@ public class EmergencyAccessResourceIT {
 	void setUserKeys() throws SQLException {
 		try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 			s.execute("""
-					UPDATE "user_details" SET "ecdsa_publickey" = '%s' WHERE "id" = 'user1';
-					UPDATE "user_details" SET "ecdsa_publickey" = '%s' WHERE "id" = 'user2';
-					""".formatted(RecoveryApprovalVerifierTest.encodePublicKey(user1Key), RecoveryApprovalVerifierTest.encodePublicKey(user2Key)));
+					UPDATE "user_details" SET "signing_publickey" = '%s' WHERE "id" = 'user1';
+					UPDATE "user_details" SET "signing_publickey" = '%s' WHERE "id" = 'user2';
+					""".formatted(RecoveryApprovalVerifierTest.encodePublicKey(user1Key).toJson(), RecoveryApprovalVerifierTest.encodePublicKey(user2Key).toJson()));
 		}
 	}
 
@@ -97,9 +97,9 @@ public class EmergencyAccessResourceIT {
 	void resetUserKeys() throws SQLException { // as defined in V9999__Test_Data.sql
 		try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 			s.execute("""
-					UPDATE "user_details" SET "ecdsa_publickey" = 'ecdsa_public1' WHERE "id" = 'user1';
-					UPDATE "user_details" SET "ecdsa_publickey" = NULL WHERE "id" = 'user2';
-					""");
+					UPDATE "user_details" SET "signing_publickey" = '%s' WHERE "id" = 'user1';
+					UPDATE "user_details" SET "signing_publickey" = NULL WHERE "id" = 'user2';
+					""".formatted(TestKeys.es384(2).toJson()));
 		}
 	}
 

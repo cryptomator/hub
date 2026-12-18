@@ -55,7 +55,7 @@ public class Device {
 	private Type type;
 
 	@Column(name = "publickey", nullable = false)
-	private String publickey;
+	private PublicJwk publickey;
 
 	@Column(name = "user_privatekeys", nullable = false)
 	private String userPrivateKeys;
@@ -101,11 +101,11 @@ public class Device {
 		this.type = type;
 	}
 
-	public String getPublickey() {
+	public PublicJwk getPublickey() {
 		return publickey;
 	}
 
-	public void setPublickey(String publickey) {
+	public void setPublickey(PublicJwk publickey) {
 		this.publickey = publickey;
 	}
 

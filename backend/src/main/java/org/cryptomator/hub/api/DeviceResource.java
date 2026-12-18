@@ -25,11 +25,11 @@ import jakarta.ws.rs.core.Response;
 import org.cryptomator.hub.entities.Device;
 import org.cryptomator.hub.entities.LegacyAccessToken;
 import org.cryptomator.hub.entities.LegacyDevice;
+import org.cryptomator.hub.entities.PublicJwk;
 import org.cryptomator.hub.entities.User;
 import org.cryptomator.hub.entities.events.EventLogger;
 import org.cryptomator.hub.entities.events.VaultKeyRetrievedEvent;
 import org.cryptomator.hub.validation.NoHtmlOrScriptChars;
-import org.cryptomator.hub.validation.OnlyBase64Chars;
 import org.cryptomator.hub.validation.ValidId;
 import org.cryptomator.hub.validation.ValidJWE;
 import org.eclipse.microprofile.jwt.JsonWebToken;
@@ -153,6 +153,7 @@ public class DeviceResource {
 				LOG.info("Deleted Legacy Device during re-registration of Device " + deviceId);
 			}
 		}
+		UsersResource.requireAlg(dto.publicKey, PublicJwk.ECDH_ES_A256KW);
 		device.setName(dto.name);
 		device.setPublickey(dto.publicKey);
 		device.setUserPrivateKeys(dto.userPrivateKeys);
@@ -257,7 +258,7 @@ public class DeviceResource {
 	public record DeviceDto(@JsonProperty("id") @ValidId String id,
 							@JsonProperty("name") @NoHtmlOrScriptChars @NotBlank String name,
 							@JsonProperty("type") Device.Type type,
-							@JsonProperty("publicKey") @NotNull @OnlyBase64Chars String publicKey,
+							@JsonProperty("publicKey") @NotNull PublicJwk publicKey,
 							@JsonProperty("userPrivateKey") @NotNull @ValidJWE String userPrivateKeys, // singular name for history reasons (don't break client compatibility)
 							@JsonProperty("owner") @ValidId String ownerId,
 							@JsonProperty("creationTime") Instant creationTime,
@@ -275,7 +276,7 @@ public class DeviceResource {
 		@Deprecated(since = "1.3.0", forRemoval = true)
 		@SuppressWarnings("removal")
 		public static DeviceDto fromEntity(LegacyDevice entity) {
-			return new DeviceDto(entity.getId(), entity.getName(), entity.getType(), entity.getPublickey(), null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, entity.getOwner().getId(), entity.getCreationTime().truncatedTo(ChronoUnit.MILLIS), null, null, true);
+			return new DeviceDto(entity.getId(), entity.getName(), entity.getType(), null /* publicKey: legacy devices are listed without their key, which is not stored as JWK */, null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, entity.getOwner().getId(), entity.getCreationTime().truncatedTo(ChronoUnit.MILLIS), null, null, true);
 		}
 
 		/**
@@ -286,7 +287,7 @@ public class DeviceResource {
 		public static DeviceDto fromEntity(LegacyDevice d,@Nullable VaultKeyRetrievedEvent event) {
 			var lastIpAddress = (event != null) ? event.getIpAddress() : null;
 			var lastAccessTime = (event != null) ? event.getTimestamp() : null;
-			return new DeviceResource.DeviceDto(d.getId(), d.getName(), d.getType(), d.getPublickey(), null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, d.getOwner().getId(), d.getCreationTime().truncatedTo(ChronoUnit.MILLIS), lastIpAddress, lastAccessTime, true);
+			return new DeviceResource.DeviceDto(d.getId(), d.getName(), d.getType(), null /* publicKey: legacy devices are listed without their key, which is not stored as JWK */, null /* userPrivateKeys: intentionally null — legacy devices have none; the @NotNull only guards deserialization */, d.getOwner().getId(), d.getCreationTime().truncatedTo(ChronoUnit.MILLIS), lastIpAddress, lastAccessTime, true);
 		}
 
 	}

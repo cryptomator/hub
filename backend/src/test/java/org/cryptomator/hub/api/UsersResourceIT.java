@@ -102,6 +102,13 @@ class UsersResourceIT {
 					.then().statusCode(200)
 					.body("id", is("user1"))
 					.body("onboardingCompleted", is(false))
+					.body("encryptionPublicKey.kty", is("EC"))
+					.body("encryptionPublicKey.crv", is("P-384"))
+					.body("encryptionPublicKey.alg", is("ECDH-ES+A256KW"))
+					.body("encryptionPublicKey.x", is(TestKeys.ecdh(1).x()))
+					.body("encryptionPublicKey.y", is(TestKeys.ecdh(1).y()))
+					.body("signingPublicKey.alg", is("ES384"))
+					.body("signingPublicKey.x", is(TestKeys.es384(2).x()))
 					.body("devices.flatten()", empty());
 		}
 
@@ -284,9 +291,70 @@ class UsersResourceIT {
 					.body("onboardingCompleted", is(onboardingCompleted));
 		}
 
+		@Test
+		@DisplayName("PUT /users/me returns 201 and stores keys given as JWKs")
+		void testPutMeWithKeys() throws SQLException {
+			// further members, as added by the Web Crypto API, are neither rejected nor stored:
+			var body = """
+					{
+						"id": "user2",
+						"name": "User Name 2",
+						"email": "user2@example.com",
+						"encryptionPublicKey": {"kty": "EC", "crv": "P-384", "x": "%s", "y": "%s", "alg": "ECDH-ES+A256KW", "ext": true, "key_ops": []},
+						"signingPublicKey": {"kty": "EC", "crv": "P-384", "x": "%s", "y": "%s", "alg": "ES384"},
+						"privateKeys": "a.b.c.d.e",
+						"setupCode": "a.b.c.d.e"
+					}
+					""".formatted(TestKeys.ecdh(4).x(), TestKeys.ecdh(4).y(), TestKeys.es384(5).x(), TestKeys.es384(5).y());
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/users/me")
+					.then().statusCode(201);
+
+			when().get("/users/me")
+					.then().statusCode(200)
+					.body("encryptionPublicKey.x", is(TestKeys.ecdh(4).x()))
+					.body("signingPublicKey.y", is(TestKeys.es384(5).y()));
+			try (var c = dataSource.getConnection(); var s = c.createStatement(); var rs = s.executeQuery("""
+					SELECT "encryption_publickey", "signing_publickey" FROM "user_details" WHERE "id" = 'user2'
+					""")) {
+				Assertions.assertTrue(rs.next());
+				Assertions.assertEquals(TestKeys.ecdh(4).toJson(), rs.getString(1));
+				Assertions.assertEquals(TestKeys.es384(5).toJson(), rs.getString(2));
+			}
+		}
+
+		@DisplayName("PUT /users/me returns 400 for a key that is malformed or bound to another algorithm")
+		@ParameterizedTest(name = "{0}")
+		@CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+				SubjectPublicKeyInfo    | "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEx2q3pSQNZIcHe00UGkG3fgXgWh2elFL/AYN1219i28xJjOAxzO1IveWrzyv0yM+OVuxJrC1tjQN/YOduChboUbiw2cbcpqvD1iLQcqpRq7Nblz4FYtExe9kxdY2hSPt4"
+				no algorithm            | {"kty": "EC", "crv": "P-384", "x": "x2q3pSQNZIcHe00UGkG3fgXgWh2elFL_AYN1219i28xJjOAxzO1IveWrzyv0yM-O", "y": "VuxJrC1tjQN_YOduChboUbiw2cbcpqvD1iLQcqpRq7Nblz4FYtExe9kxdY2hSPt4"}
+				point not on the curve  | {"kty": "EC", "crv": "P-384", "x": "x2q3pSQNZIcHe00UGkG3fgXgWh2elFL_AYN1219i28xJjOAxzO1IveWrzyv0yM-O", "y": "o9utizdwSYVGSaOvIsNIojchCJISyCGIGrjN-JF50Vp74T9EMCBqPuMTQv1s7gNJ", "alg": "ECDH-ES+A256KW"}
+				signing key             | {"kty": "EC", "crv": "P-384", "x": "x2q3pSQNZIcHe00UGkG3fgXgWh2elFL_AYN1219i28xJjOAxzO1IveWrzyv0yM-O", "y": "VuxJrC1tjQN_YOduChboUbiw2cbcpqvD1iLQcqpRq7Nblz4FYtExe9kxdY2hSPt4", "alg": "ES384"}
+				""")
+		void testPutMeWithMalformedKey(String description, String key) {
+			var body = """
+					{
+						"id": "user2",
+						"name": "User Name 2",
+						"email": "user2@example.com",
+						"encryptionPublicKey": %s,
+						"privateKeys": "a.b.c.d.e"
+					}
+					""".formatted(key);
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/users/me")
+					.then().statusCode(400);
+		}
+
 		@AfterAll
 		void tearDown() throws SQLException {
 			seedOnboardingCompleted("user2", false);
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) { // as defined in V9999__Test_Data.sql
+				s.execute("""
+						UPDATE "user_details" SET "encryption_publickey" = NULL, "signing_publickey" = NULL, "privatekeys" = NULL, "setupcode" = NULL WHERE "id" = 'user2';
+						""");
+			}
 		}
 
 	}
@@ -326,10 +394,10 @@ class UsersResourceIT {
 						INSERT INTO "authority" ("id", "type", "name") VALUES ('user997', 'USER', 'User 997');
 						INSERT INTO "authority" ("id", "type", "name") VALUES ('user998', 'USER', 'User 998');
 						INSERT INTO "authority" ("id", "type", "name") VALUES ('user999', 'USER', 'User 999');
-						INSERT INTO "user_details" ("id", "ecdsa_publickey") VALUES ('user997', 'ecdsa_public997');
-						INSERT INTO "user_details" ("id", "ecdsa_publickey") VALUES ('user998', 'ecdsa_public998');
-						INSERT INTO "user_details" ("id", "ecdsa_publickey") VALUES ('user999', 'ecdsa_public999');
-						""");
+						INSERT INTO "user_details" ("id", "signing_publickey") VALUES ('user997', '%s');
+						INSERT INTO "user_details" ("id", "signing_publickey") VALUES ('user998', '%s');
+						INSERT INTO "user_details" ("id", "signing_publickey") VALUES ('user999', '%s');
+						""".formatted(TestKeys.es384(4).toJson(), TestKeys.es384(5).toJson(), TestKeys.es384(6).toJson()));
 			}
 		}
 

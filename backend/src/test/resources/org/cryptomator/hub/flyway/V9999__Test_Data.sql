@@ -22,9 +22,12 @@ VALUES
 	('group1', 'GROUP', 'Group Name 1'),
     ('group2', 'GROUP', 'Group Name 2');
 
-INSERT INTO "user_details" ("id", "ecdh_publickey", "ecdsa_publickey", "privatekeys", "setupcode")
+-- the keys are available to tests as TestKeys.ecdh(1) (encryption key of user1), TestKeys.es384(2) (signing key of user1) and TestKeys.ecdh(3) (devices)
+INSERT INTO "user_details" ("id", "encryption_publickey", "signing_publickey", "privatekeys", "setupcode")
 VALUES
-	('user1', 'ecdh_public1', 'ecdsa_public1', 'private1', 'setup1'),
+	('user1', '{"alg":"ECDH-ES+A256KW","crv":"P-384","kty":"EC","x":"mqWB7aNKQyE7pIj6WLKsdZpB9Y5KfnG0HycjZS-HR5xh15_B1ILcOFhqYUmrOJEn","y":"StzgiN_duUcgB3IAyGFAU9Aehe7jK8-rlqdciopjIHwLtp9Epz-UnYcG6H23uuov"}',
+	          '{"alg":"ES384","crv":"P-384","kty":"EC","x":"vn0MSHU-4cw4fER4WfR_nKmxIBU7DrBN0CxBsWjN1f0wfZUOQFt9dg-ex34sYbze","y":"5ixpkYwgPI5Z1RrZbv7FsGVsvms2Fld5aGLiB4aOjQ-fj057JVKBqC2ybpJqt_kb"}',
+	          'private1', 'setup1'),
 	('user2', NULL, NULL, NULL, NULL);
 
 INSERT INTO "group_details" ("id")
@@ -70,9 +73,9 @@ VALUES
 
 INSERT INTO "device" ("id", "owner_id", "name", "type", "publickey", "creation_time", "user_privatekeys", "last_access_time", "last_ip_address")
 VALUES
-	('device1', 'user1', 'Computer 1', 'DESKTOP', 'publickey1', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user1.device1', '2020-02-20T20:20:24.242Z', '1.2.3.4'),
-	('device2', 'user2', 'Computer 2', 'DESKTOP', 'publickey2', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user2.device2', NULL, NULL),
-	('device3', 'user1', 'Computer 3', 'DESKTOP', 'publickey3', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user1.device3', NULL, NULL);
+	('device1', 'user1', 'Computer 1', 'DESKTOP', '{"alg":"ECDH-ES+A256KW","crv":"P-384","kty":"EC","x":"KrT6wTPnRkUBWA_bm_5minsv8eS3UXy7jl5FFZ7ZDemcit7MadGColAJiAbINpX2","y":"SuuiU4qb6a9wialc0-BWVuReVr7VnzJyzLaPOVuF6-pIcV3gURkrJWXhra7_8AJ8"}', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user1.device1', '2020-02-20T20:20:24.242Z', '1.2.3.4'),
+	('device2', 'user2', 'Computer 2', 'DESKTOP', '{"alg":"ECDH-ES+A256KW","crv":"P-384","kty":"EC","x":"KrT6wTPnRkUBWA_bm_5minsv8eS3UXy7jl5FFZ7ZDemcit7MadGColAJiAbINpX2","y":"SuuiU4qb6a9wialc0-BWVuReVr7VnzJyzLaPOVuF6-pIcV3gURkrJWXhra7_8AJ8"}', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user2.device2', NULL, NULL),
+	('device3', 'user1', 'Computer 3', 'DESKTOP', '{"alg":"ECDH-ES+A256KW","crv":"P-384","kty":"EC","x":"KrT6wTPnRkUBWA_bm_5minsv8eS3UXy7jl5FFZ7ZDemcit7MadGColAJiAbINpX2","y":"SuuiU4qb6a9wialc0-BWVuReVr7VnzJyzLaPOVuF6-pIcV3gURkrJWXhra7_8AJ8"}', '2020-02-20 20:20:20', 'jwe.jwe.jwe.user1.device3', NULL, NULL);
 
 INSERT INTO "access_token" ("user_id", "vault_id", "vault_masterkey")
 VALUES

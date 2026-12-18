@@ -385,7 +385,7 @@ public class VaultResource {
 		userRepo.getEffectiveGroupUsersByGroup(memberRoles.keySet()).forEach((groupId, users) -> users.forEach(user -> addRole.accept(user, memberRoles.get(groupId))));
 
 		return prospectiveRoles.entrySet().stream()
-				.filter(entry -> entry.getKey().isEnabled() && entry.getKey().getEcdhPublicKey() != null)
+				.filter(entry -> entry.getKey().isEnabled() && entry.getKey().getEncryptionPublicKey() != null)
 				.sorted(Comparator.comparing(entry -> entry.getKey().getName()))
 				.map(entry -> MemberDto.fromEntity(entry.getKey(), entry.getValue()))
 				.toList();
@@ -465,7 +465,7 @@ public class VaultResource {
 		}
 
 		var user = userRepo.findById(jwt.getSubject());
-		if (user.getEcdhPublicKey() == null) {
+		if (user.getEncryptionPublicKey() == null) {
 			vaultUnlockMetrics.recordFailure();
 			throw new ActionRequiredException("User account not initialized.");
 		}

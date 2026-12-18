@@ -70,11 +70,11 @@ public class User extends Authority {
 	@Column(name = "onboarding_completed", nullable = false)
 	private boolean onboardingCompleted;
 
-	@Column(name = "ecdh_publickey")
-	private @Nullable String ecdhPublicKey;
+	@Column(name = "encryption_publickey")
+	private @Nullable PublicJwk encryptionPublicKey;
 
-	@Column(name = "ecdsa_publickey")
-	private @Nullable String ecdsaPublicKey;
+	@Column(name = "signing_publickey")
+	private @Nullable PublicJwk signingPublicKey;
 
 	@Column(name = "privatekeys")
 	private @Nullable String privateKeys;
@@ -154,20 +154,20 @@ public class User extends Authority {
 		this.onboardingCompleted = onboardingCompleted;
 	}
 
-	public @Nullable String getEcdhPublicKey() {
-		return ecdhPublicKey;
+	public @Nullable PublicJwk getEncryptionPublicKey() {
+		return encryptionPublicKey;
 	}
 
-	public void setEcdhPublicKey(@Nullable String ecdhPublicKey) {
-		this.ecdhPublicKey = ecdhPublicKey;
+	public void setEncryptionPublicKey(@Nullable PublicJwk encryptionPublicKey) {
+		this.encryptionPublicKey = encryptionPublicKey;
 	}
 
-	public @Nullable String getEcdsaPublicKey() {
-		return ecdsaPublicKey;
+	public @Nullable PublicJwk getSigningPublicKey() {
+		return signingPublicKey;
 	}
 
-	public void setEcdsaPublicKey(@Nullable String ecdsaPublicKey) {
-		this.ecdsaPublicKey = ecdsaPublicKey;
+	public void setSigningPublicKey(@Nullable PublicJwk signingPublicKey) {
+		this.signingPublicKey = signingPublicKey;
 	}
 
 	public @Nullable String getPrivateKeys() {

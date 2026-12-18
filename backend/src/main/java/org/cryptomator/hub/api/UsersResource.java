@@ -8,6 +8,7 @@ import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -27,6 +28,7 @@ import org.cryptomator.hub.entities.EffectiveVaultAccess;
 import org.cryptomator.hub.entities.EffectiveWot;
 import org.cryptomator.hub.entities.EmergencyRecoveryProcess;
 import org.cryptomator.hub.entities.LegacyDevice;
+import org.cryptomator.hub.entities.PublicJwk;
 import org.cryptomator.hub.entities.User;
 import org.cryptomator.hub.entities.Vault;
 import org.cryptomator.hub.entities.WotEntry;
@@ -97,6 +99,7 @@ public class UsersResource {
 	@Transactional
 	@Operation(summary = "update the logged-in user")
 	@APIResponse(responseCode = "201", description = "user created or updated")
+	@APIResponse(responseCode = "400", description = "a key is malformed or not bound to the algorithm it is used with")
 	public Response putMe(@Nullable @Valid UserDto dto) {
 		var userId = jwt.getSubject();
 		User user = userRepo.findById(userId);
@@ -112,9 +115,11 @@ public class UsersResource {
 				user.setSetupCode(dto.getSetupCode());
 				eventLogger.logUserSetupCodeChanged(jwt.getSubject());
 			}
-			if (!Objects.equals(user.getEcdhPublicKey(), dto.getEcdhPublicKey()) || !Objects.equals(user.getEcdsaPublicKey(), dto.getEcdsaPublicKey()) || !Objects.equals(user.getPrivateKeys(), dto.getPrivateKeys())) {
-				user.setEcdhPublicKey(dto.getEcdhPublicKey());
-				user.setEcdsaPublicKey(dto.getEcdsaPublicKey());
+			requireAlg(dto.getEncryptionPublicKey(), PublicJwk.ECDH_ES_A256KW);
+			requireAlg(dto.getSigningPublicKey(), PublicJwk.ES384);
+			if (!Objects.equals(user.getEncryptionPublicKey(), dto.getEncryptionPublicKey()) || !Objects.equals(user.getSigningPublicKey(), dto.getSigningPublicKey()) || !Objects.equals(user.getPrivateKeys(), dto.getPrivateKeys())) {
+				user.setEncryptionPublicKey(dto.getEncryptionPublicKey());
+				user.setSigningPublicKey(dto.getSigningPublicKey());
 				user.setPrivateKeys(dto.getPrivateKeys());
 				eventLogger.logUserKeysChanged(jwt.getSubject(), jwt.getName());
 			}
@@ -123,6 +128,19 @@ public class UsersResource {
 		}
 		userRepo.persist(user);
 		return Response.created(URI.create(".")).build();
+	}
+
+	/**
+	 * Ensures that a key is bound to the algorithm it is going to be used with.
+	 *
+	 * @param key the key, if any
+	 * @param alg the JOSE algorithm
+	 * @throws BadRequestException if the key is bound to another algorithm
+	 */
+	static void requireAlg(@Nullable PublicJwk key, String alg) {
+		if (key != null && !alg.equals(key.alg())) {
+			throw new BadRequestException("Key must be bound to " + alg);
+		}
 	}
 
 	/**
@@ -140,6 +158,7 @@ public class UsersResource {
 						var device = devices.get(dto.id());
 						device.setType(dto.type());
 						device.setName(dto.name());
+						requireAlg(dto.publicKey(), PublicJwk.ECDH_ES_A256KW);
 						device.setPublickey(dto.publicKey());
 						device.setUserPrivateKeys(dto.userPrivateKeys());
 						return device;
@@ -259,8 +278,8 @@ public class UsersResource {
 	@APIResponse(responseCode = "204", description = "deleted keys, devices and access permissions")
 	public Response resetMe() {
 		User user = userRepo.findById(jwt.getSubject());
-		user.setEcdhPublicKey(null);
-		user.setEcdsaPublicKey(null);
+		user.setEncryptionPublicKey(null);
+		user.setSigningPublicKey(null);
 		user.setPrivateKeys(null);
 		user.setSetupCode(null);
 		userRepo.persist(user);
@@ -293,6 +312,10 @@ public class UsersResource {
 	@APIResponse(responseCode = "204", description = "signature stored")
 	public Response putSignature(@PathParam("userId") String userId, @NotNull String signature) {
 		var signer = userRepo.findById(jwt.getSubject());
+		var signerKey = signer.getSigningPublicKey();
+		if (signerKey == null) {
+			throw new ClientErrorException("Signer has no signing key", Response.Status.CONFLICT);
+		}
 		var id = new WotEntry.Id(userId, signer.getId());
 		var entry = wotRepo.findById(id);
 		if (entry == null) {
@@ -301,7 +324,7 @@ public class UsersResource {
 		}
 		entry.setSignature(signature);
 		wotRepo.persist(entry);
-		eventLogger.logWotIdSigned(userId, signer.getId(), signer.getEcdsaPublicKey(), signature);
+		eventLogger.logWotIdSigned(userId, signer.getId(), signerKey.toJson(), signature);
 		return Response.status(Response.Status.NO_CONTENT).build();
 	}
 

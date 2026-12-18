@@ -5,6 +5,7 @@ import com.auth0.jwt.algorithms.Algorithm;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.ForbiddenException;
 import org.cryptomator.hub.entities.EmergencyRecoveryProcess;
+import org.cryptomator.hub.entities.PublicJwk;
 import org.cryptomator.hub.entities.RecoveredEmergencyKeyShares;
 import org.cryptomator.hub.entities.User;
 import org.jspecify.annotations.Nullable;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
+import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -60,10 +62,10 @@ class RecoveryApprovalVerifierTest {
 		registerUser("user3", encodePublicKey(user3Key));
 	}
 
-	private void registerUser(String id, @Nullable String ecdsaPublicKey) {
+	private void registerUser(String id, @Nullable PublicJwk signingKey) {
 		var user = new User();
 		user.setId(id);
-		user.setEcdsaPublicKey(ecdsaPublicKey);
+		user.setSigningPublicKey(signingKey);
 		Mockito.doReturn(user).when(userRepo).findById(id);
 	}
 
@@ -73,9 +75,18 @@ class RecoveryApprovalVerifierTest {
 		return generator.generateKeyPair();
 	}
 
-	// as stored for users: base64-encoded SubjectPublicKeyInfo
-	static String encodePublicKey(KeyPair keyPair) {
-		return Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
+	// as stored for users: a JWK bound to ES384
+	static PublicJwk encodePublicKey(KeyPair keyPair) {
+		var point = ((ECPublicKey) keyPair.getPublic()).getW();
+		return new PublicJwk("EC", "ES384", "P-384", encodeCoordinate(point.getAffineX()), encodeCoordinate(point.getAffineY()));
+	}
+
+	private static String encodeCoordinate(BigInteger coordinate) {
+		var bytes = coordinate.toByteArray(); // two's complement: may be shorter than 48 bytes or carry a leading zero byte
+		var len = Math.min(bytes.length, 48);
+		var padded = new byte[48];
+		System.arraycopy(bytes, bytes.length - len, padded, 48 - len, len);
+		return Base64.getUrlEncoder().withoutPadding().encodeToString(padded);
 	}
 
 	// a process whose members did not approve yet
@@ -139,7 +150,7 @@ class RecoveryApprovalVerifierTest {
 			var signedProcessInfo = "eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCIsImI2NCI6dHJ1ZX0."
 					+ "eyJpc3MiOiJ1c2VyMSIsInN1YiI6IjdlNTdjMGRlLTAwMDAtNDAwMC04MDAwLTAwMDIwMDAwMDA0MiIsImlhdCI6MTc2NDU0NzIwMCwidHlwZSI6IkNIQU5HRV9QRVJNSVNTSU9OUyIsImRldGFpbHMiOnsibmV3T3duZXJJZHMiOlsidXNlcjIiXSwibmV3TWVtYmVySWRzIjpbImdyb3VwMSIsInVzZXIxIl19LCJ2YXVsdElkIjoiN2U1N2MwZGUtMDAwMC00MDAwLTgwMDAtMDAwMTAwMDAxMTExIiwicHJvY2Vzc1B1YmxpY0tleSI6InByb2Nlc3NQdWJsaWNLZXkiLCJyZXF1aXJlZEtleVNoYXJlcyI6Mn0."
 					+ "rrowhURhemjT34AiTK8DcdKz_OOUI-G7kj90yDM8D5TxA-15tgNEi1fR4-z4aHfwhfFWYfXdaNw4huBMIFExmNcWGQUE41d7Fz2WpieuEq-1VtdKBMD2q3hD8W5n_fTj";
-			registerUser("user1", "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEa4uf/zFlzmJ7eYU6GtBYqrH/aL3hpRvmmLSxhZ9JLvWmwbpVoSGIeHY7Zc+/m3jdEI3T4qYu+lY/+if8tkA6qmx3t7ZV8EdHZscP5oLwFVr6EvyMCM/3M1uXm5PYntjg");
+			registerUser("user1", new PublicJwk("EC", "ES384", "P-384", "a4uf_zFlzmJ7eYU6GtBYqrH_aL3hpRvmmLSxhZ9JLvWmwbpVoSGIeHY7Zc-_m3jd", "EI3T4qYu-lY_-if8tkA6qmx3t7ZV8EdHZscP5oLwFVr6EvyMCM_3M1uXm5PYntjg"));
 
 			Assertions.assertTrue(verifier.isValidApproval(process, "user1", signedProcessInfo));
 		}
@@ -218,12 +229,21 @@ class RecoveryApprovalVerifierTest {
 			Assertions.assertFalse(verifier.isValidApproval(process, "user4", signedProcessInfo));
 		}
 
-		@ParameterizedTest(name = "{0}")
-		@DisplayName("rejects a process info of a user without a usable key")
-		@CsvSource(nullValues = "null", value = {"null", "notBase64!", "bm90QUtleQ=="})
-		void testUserWithoutKey(@Nullable String ecdsaPublicKey) {
+		@Test
+		@DisplayName("rejects a process info of a user without signing key")
+		void testUserWithoutKey() {
 			var signedProcessInfo = sign(process, "user1", user1Key);
-			registerUser("user1", ecdsaPublicKey);
+			registerUser("user1", null);
+
+			Assertions.assertFalse(verifier.isValidApproval(process, "user1", signedProcessInfo));
+		}
+
+		@Test
+		@DisplayName("rejects a process info of a user whose signing key is bound to another algorithm")
+		void testUserWithOtherAlg() {
+			var signedProcessInfo = sign(process, "user1", user1Key);
+			var key = encodePublicKey(user1Key);
+			registerUser("user1", new PublicJwk(key.kty(), PublicJwk.ECDH_ES_A256KW, key.crv(), key.x(), key.y()));
 
 			Assertions.assertFalse(verifier.isValidApproval(process, "user1", signedProcessInfo));
 		}

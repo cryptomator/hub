@@ -119,8 +119,8 @@ public class VaultResourceIT {
 		var user997 = new User();
 		user997.setId("user997");
 		user997.setName("User 997");
-		user997.setEcdhPublicKey("ecdh_public997");
-		user997.setEcdsaPublicKey("ecdsa_public997");
+		user997.setEncryptionPublicKey(TestKeys.ecdh(4));
+		user997.setSigningPublicKey(TestKeys.es384(5));
 		user997.setPrivateKeys("private997");
 		user997.setSetupCode("setup997");
 
@@ -131,8 +131,8 @@ public class VaultResourceIT {
 		var user999 = new User();
 		user999.setId("user999");
 		user999.setName("User 999");
-		user999.setEcdhPublicKey("ecdh_public999");
-		user999.setEcdsaPublicKey("ecdsa_public999");
+		user999.setEncryptionPublicKey(TestKeys.ecdh(5));
+		user999.setSigningPublicKey(TestKeys.es384(6));
 		user999.setPrivateKeys("private999");
 		user999.setSetupCode("setup999");
 
@@ -920,9 +920,9 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE "user_details"
-						SET ecdh_publickey='public2', ecdsa_publickey='ecdsa_public2', privatekeys='private2', setupcode='setup2'
+						SET encryption_publickey='%s', signing_publickey='%s', privatekeys='private2', setupcode='setup2'
 						WHERE id='user2';
-						""");
+						""".formatted(TestKeys.ecdh(4).toJson(), TestKeys.es384(5).toJson()));
 			}
 
 			given().when().get("/vaults/{vaultId}/users-requiring-access-grant", "7E57C0DE-0000-4000-8000-000100002222")
@@ -932,7 +932,7 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE
-						"user_details" SET ecdh_publickey=NULL, ecdsa_publickey=NULL, privatekeys=NULL, setupcode=NULL
+						"user_details" SET encryption_publickey=NULL, signing_publickey=NULL, privatekeys=NULL, setupcode=NULL
 						WHERE id='user2';
 						""");
 			}
@@ -962,9 +962,9 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE
-						"user_details" SET ecdh_publickey='ecdh_public2', ecdsa_publickey='ecdsa_public2', privatekeys='private2', setupcode='setup2', enabled=FALSE
+						"user_details" SET encryption_publickey='%s', signing_publickey='%s', privatekeys='private2', setupcode='setup2', enabled=FALSE
 						WHERE id='user2';
-						""");
+						""".formatted(TestKeys.ecdh(4).toJson(), TestKeys.es384(5).toJson()));
 			}
 
 			given().when().get("/vaults/{vaultId}/users-requiring-access-grant", "7E57C0DE-0000-4000-8000-000100002222")
@@ -974,7 +974,7 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE
-						"user_details" SET ecdh_publickey=NULL, ecdsa_publickey=NULL, privatekeys=NULL, setupcode=NULL, enabled=TRUE
+						"user_details" SET encryption_publickey=NULL, signing_publickey=NULL, privatekeys=NULL, setupcode=NULL, enabled=TRUE
 						WHERE id='user2';
 						""");
 			}
@@ -987,9 +987,9 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE
-						"user_details" SET ecdh_publickey='ecdh_public2', ecdsa_publickey='ecdsa_public2', privatekeys='private2', setupcode='setup2'
+						"user_details" SET encryption_publickey='%s', signing_publickey='%s', privatekeys='private2', setupcode='setup2'
 						WHERE id='user2';
-						""");
+						""".formatted(TestKeys.ecdh(4).toJson(), TestKeys.es384(5).toJson()));
 			}
 
 			// user2 is OWNER via group2 and MEMBER directly (added in testGrantDirectAccessToSelf())
@@ -1001,7 +1001,7 @@ public class VaultResourceIT {
 			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
 				s.execute("""
 						UPDATE
-						"user_details" SET ecdh_publickey=NULL, ecdsa_publickey=NULL, privatekeys=NULL, setupcode=NULL
+						"user_details" SET encryption_publickey=NULL, signing_publickey=NULL, privatekeys=NULL, setupcode=NULL
 						WHERE id='user2';
 						""");
 			}

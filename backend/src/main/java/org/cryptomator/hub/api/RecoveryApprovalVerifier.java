@@ -10,17 +10,12 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ForbiddenException;
 import org.cryptomator.hub.entities.EmergencyRecoveryProcess;
+import org.cryptomator.hub.entities.PublicJwk;
 import org.cryptomator.hub.entities.User;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.security.KeyFactory;
-import java.security.NoSuchAlgorithmException;
-import java.security.interfaces.ECPublicKey;
-import java.security.spec.InvalidKeySpecException;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
-import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -50,13 +45,14 @@ public class RecoveryApprovalVerifier {
 		if (signedProcessInfo == null) {
 			return false;
 		}
-		var signerKey = Optional.ofNullable(userRepo.findById(signerId)).map(User::getEcdsaPublicKey).flatMap(RecoveryApprovalVerifier::decodePublicKey);
-		if (signerKey.isEmpty()) {
+		var signer = userRepo.findById(signerId);
+		var signerKey = signer == null ? null : signer.getSigningPublicKey();
+		if (signerKey == null || !PublicJwk.ES384.equals(signerKey.alg())) {
 			return false;
 		}
 		try {
 			// issuance time is informational only: approvals don't expire and client clocks may be off
-			var jwt = JWT.require(Algorithm.ECDSA384(signerKey.get(), null)).ignoreIssuedAt().build().verify(signedProcessInfo);
+			var jwt = JWT.require(Algorithm.ECDSA384(signerKey.toEcPublicKey(), null)).ignoreIssuedAt().build().verify(signedProcessInfo);
 			// the payload and the stored details are parsed by the same mapper, so equal JSON yields equal nodes:
 			var payload = objectMapper.readTree(Base64.getUrlDecoder().decode(jwt.getPayload()));
 			var approvedDetails = payload.hasNonNull("details") ? payload.get("details") : NullNode.getInstance();
@@ -98,18 +94,6 @@ public class RecoveryApprovalVerifier {
 
 	private static boolean isUuid(JsonNode node, UUID expected) {
 		return node.isTextual() && expected.equals(UUID.fromString(node.textValue())); // may throw IllegalArgumentException
-	}
-
-	// public keys are stored as base64-encoded SubjectPublicKeyInfo
-	private static Optional<ECPublicKey> decodePublicKey(String encodedPublicKey) {
-		try {
-			var keySpec = new X509EncodedKeySpec(Base64.getDecoder().decode(encodedPublicKey));
-			return KeyFactory.getInstance("EC").generatePublic(keySpec) instanceof ECPublicKey key ? Optional.of(key) : Optional.empty();
-		} catch (InvalidKeySpecException | IllegalArgumentException _) {
-			return Optional.empty();
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException("EC is guaranteed to be supported", e);
-		}
 	}
 
 }

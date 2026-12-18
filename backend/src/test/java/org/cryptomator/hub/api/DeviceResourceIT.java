@@ -61,7 +61,7 @@ public class DeviceResourceIT {
 		@Order(1)
 		@DisplayName("PUT /devices/  with DTO returns 400")
 		void testCreateNoDeviceId() {
-			var deviceDto = new DeviceResource.DeviceDto("device1", "Computer 1", Device.Type.DESKTOP, "publickey1", "jwe.jwe.jwe.user1.device1", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("device1", "Computer 1", Device.Type.DESKTOP, TestKeys.ecdh(3), "jwe.jwe.jwe.user1.device1", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", " ") //a whitespace
 					.then().statusCode(400);
@@ -75,7 +75,35 @@ public class DeviceResourceIT {
 					.then().statusCode(200)
 					.body("id", is("device1"))
 					.body("name", is("Computer 1"))
+					.body("publicKey.kty", is("EC"))
+					.body("publicKey.alg", is("ECDH-ES+A256KW"))
+					.body("publicKey.x", is(TestKeys.ecdh(3).x()))
 					.body("userPrivateKey", is("jwe.jwe.jwe.user1.device1"));
+		}
+
+		@Test
+		@Order(1)
+		@DisplayName("PUT /devices/deviceZ returns 400 (key bound to a signing algorithm)")
+		void testCreateWithSigningKey() {
+			var deviceDto = new DeviceResource.DeviceDto("deviceZ", "Computer Z", Device.Type.DESKTOP, TestKeys.es384(4), "jwe.jwe.jwe.user1.deviceZ", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+
+			given().contentType(ContentType.JSON).body(deviceDto)
+					.when().put("/devices/{deviceId}", "deviceZ")
+					.then().statusCode(400);
+		}
+
+		@Test
+		@Order(1)
+		@DisplayName("PUT /devices/deviceZ returns 400 (key is not a JWK)")
+		void testCreateWithSpki() {
+			var body = """
+					{"id": "deviceZ", "name": "Computer Z", "type": "DESKTOP", "userPrivateKey": "jwe.jwe.jwe.user1.deviceZ",
+					"publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEx2q3pSQNZIcHe00UGkG3fgXgWh2elFL/AYN1219i28xJjOAxzO1IveWrzyv0yM+OVuxJrC1tjQN/YOduChboUbiw2cbcpqvD1iLQcqpRq7Nblz4FYtExe9kxdY2hSPt4"}
+					""";
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/devices/{deviceId}", "deviceZ")
+					.then().statusCode(400);
 		}
 
 		@Test
@@ -142,7 +170,7 @@ public class DeviceResourceIT {
 						""");
 			}
 
-			var deviceDto = new DeviceResource.DeviceDto("device999", "Computer 999", Device.Type.DESKTOP, "publickey999", "jwe.jwe.jwe.user1.device999", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("device999", "Computer 999", Device.Type.DESKTOP, TestKeys.ecdh(4), "jwe.jwe.jwe.user1.device999", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "device999")
@@ -160,7 +188,7 @@ public class DeviceResourceIT {
 		@Order(2)
 		@DisplayName("PUT /devices/legacyDevice2 returns 409 (legacy device owned by other user)")
 		void testCreateWithLegacyDeviceIdOfOtherUser() throws SQLException {
-			var deviceDto = new DeviceResource.DeviceDto("legacyDevice2", "Computer 2", Device.Type.DESKTOP, "publickey2", "jwe.jwe.jwe.user1.legacyDevice2", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("legacyDevice2", "Computer 2", Device.Type.DESKTOP, TestKeys.ecdh(5), "jwe.jwe.jwe.user1.legacyDevice2", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "legacyDevice2")
@@ -178,7 +206,7 @@ public class DeviceResourceIT {
 		@Order(2)
 		@DisplayName("PUT /devices/deviceX returns 201 (creating new device with same name as device1)")
 		void testCreateX() {
-			var deviceDto = new DeviceResource.DeviceDto("deviceX", "Computer 1", Device.Type.DESKTOP, "publickey1", "jwe.jwe.jwe.user1.deviceX", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("deviceX", "Computer 1", Device.Type.DESKTOP, TestKeys.ecdh(3), "jwe.jwe.jwe.user1.deviceX", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "deviceX")
@@ -189,7 +217,7 @@ public class DeviceResourceIT {
 		@Order(3)
 		@DisplayName("PUT /devices/deviceY returns 409 (creating new device with the key of deviceX conflicts)")
 		void testCreateYWithKeyOfDeviceX() {
-			var deviceDto = new DeviceResource.DeviceDto("deviceY", "Computer 2", Device.Type.DESKTOP, "publickey1", "jwe.jwe.jwe.user1.deviceX", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("deviceY", "Computer 2", Device.Type.DESKTOP, TestKeys.ecdh(3), "jwe.jwe.jwe.user1.deviceX", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "deviceY")
@@ -210,7 +238,7 @@ public class DeviceResourceIT {
 		@Order(5)
 		@DisplayName("PUT /devices/device999 returns 201 (updating existing device)")
 		void testUpdate1() {
-			var deviceDto = new DeviceResource.DeviceDto("device999", "Computer 999 got a new name", Device.Type.DESKTOP, "publickey999", "jwe.jwe.jwe.user1.device999", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("device999", "Computer 999 got a new name", Device.Type.DESKTOP, TestKeys.ecdh(4), "jwe.jwe.jwe.user1.device999", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "device999")
@@ -326,7 +354,7 @@ public class DeviceResourceIT {
 		@Test
 		@DisplayName("PUT /devices/device1 returns 401")
 		void testCreate1() {
-			var deviceDto = new DeviceResource.DeviceDto("device1", "Device 1", Device.Type.BROWSER, "publickey1", "jwe.jwe.jwe.user1.device1", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
+			var deviceDto = new DeviceResource.DeviceDto("device1", "Device 1", Device.Type.BROWSER, TestKeys.ecdh(3), "jwe.jwe.jwe.user1.device1", "user1", Instant.parse("2020-02-20T20:20:20Z"), null, null, false);
 
 			given().contentType(ContentType.JSON).body(deviceDto)
 					.when().put("/devices/{deviceId}", "device1")
