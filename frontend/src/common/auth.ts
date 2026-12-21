@@ -36,7 +36,10 @@ class Auth {
   }
 
   public async login(redirectUri: string): Promise<void> {
-    await this.keycloak.login({ redirectUri });
+    // unlike keycloak.login(), replace the current history entry: going back must not land on a page that immediately bounces to Keycloak again,
+    // and a tab that was not opened by a script can only close itself (see UnlockSuccess.vue) while its session history has a single entry
+    window.location.replace(await this.keycloak.createLoginUrl({ redirectUri: redirectUri }));
+    return new Promise(() => {}); // never settles, the navigation is pending
   }
 
   public async logout(redirectUri?: string): Promise<void> {

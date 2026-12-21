@@ -10,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-import { ComputedRef, computed, onMounted, ref } from 'vue';
+import { ComputedRef, computed, onMounted, ref, watch } from 'vue';
 import backend, { UserDto, VaultDto } from '../common/backend';
 import userdata from '../common/userdata';
 import AppShell from './AppShell.vue';
@@ -90,6 +90,13 @@ const status : ComputedRef<UnlockStatus> = computed(() => {
 });
 
 onMounted(fetchData);
+
+// best effort: browsers only let scripts close windows that were opened by a script or have no further session history
+watch(status, (status) => {
+  if (status === 'allowed') {
+    window.close();
+  }
+});
 
 async function fetchData() {
   onFetchError.value = undefined;
