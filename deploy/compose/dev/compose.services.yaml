@@ -28,7 +28,7 @@ services:
       retries: 12
 
   keycloak:
-    image: ghcr.io/cryptomator/keycloak:26.8.3
+    image: ghcr.io/cryptomator/keycloak:26.8.4
     command: start --optimized --import-realm
     environment:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
