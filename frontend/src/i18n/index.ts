@@ -9,6 +9,7 @@ import nlNl from './nl-NL.json';
 import ptBr from './pt-BR.json';
 import ptPt from './pt-PT.json';
 import ruRu from './ru-RU.json';
+import svSe from './sv-SE.json';
 import trTr from './tr-TR.json';
 import uaUa from './uk-UA.json';
 import zhTw from './zh-TW.json';
@@ -24,6 +25,7 @@ export enum Locale {
   PT_BR = 'pt-BR',
   PT_PT = 'pt-PT',
   RU_RU = 'ru-RU',
+  SV_SE = 'sv-SE',
   TR_TR = 'tr-TR',
   UK_UA = 'uk-UA',
   ZH_TW = 'zh-TW',
@@ -40,6 +42,7 @@ export const messages = {
   [Locale.PT_BR]: ptBr,
   [Locale.PT_PT]: ptPt,
   [Locale.RU_RU]: ruRu,
+  [Locale.SV_SE]: svSe,
   [Locale.TR_TR]: trTr,
   [Locale.UK_UA]: uaUa,
   [Locale.ZH_TW]: zhTw
@@ -72,6 +75,7 @@ export const datetimeFormats: I18nOptions['datetimeFormats'] = {
   [Locale.PT_BR]: defaultShortDatetimeFormat,
   [Locale.PT_PT]: defaultShortDatetimeFormat,
   [Locale.RU_RU]: defaultShortDatetimeFormat,
+  [Locale.SV_SE]: defaultShortDatetimeFormat,
   [Locale.TR_TR]: defaultShortDatetimeFormat,
   [Locale.UK_UA]: defaultShortDatetimeFormat,
   [Locale.ZH_TW]: defaultShortDatetimeFormat,
@@ -95,6 +99,7 @@ export const numberFormats: I18nOptions['numberFormats'] = {
   [Locale.PT_BR]: defaultNumberFormat,
   [Locale.PT_PT]: defaultNumberFormat,
   [Locale.RU_RU]: defaultNumberFormat,
+  [Locale.SV_SE]: defaultNumberFormat,
   [Locale.TR_TR]: defaultNumberFormat,
   [Locale.UK_UA]: defaultNumberFormat,
   [Locale.ZH_TW]: defaultNumberFormat
@@ -123,6 +128,7 @@ export const mapToLocale = (locale: string): Locale => {
     case 'nl': return Locale.NL_NL;
     case 'pt': return Locale.PT_PT;
     case 'ru': return Locale.RU_RU;
+    case 'sv': return Locale.SV_SE;
     case 'tr': return Locale.TR_TR;
     case 'uk': return Locale.UK_UA;
     case 'zh': return Locale.ZH_TW;
