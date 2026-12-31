@@ -641,7 +641,7 @@
   "vaultDetails.emergencyAccess.setUp": "Konfigurera",
   "vaultDetails.emergencyAccess.fix": "Åtgärda",
   "vaultDetails.error.licenseViolated": "Din Cryptomator Hub-licens har gått ut eller antalet licensierade platser har överskridits. Be en Hub-administratör att förnya eller uppgradera licensen.",
-  "vaultDetails.error.reactivateFailed": "Antalet tillgängliga platser i din Cryptomator Hub-licens har överskridits. Om det här valvet återaktiveras skulle gränsen överskridas. Be en Hub-administratör att uppgradera licensen.",
+  "vaultDetails.error.reactivateFailed": "Om det här valvet återaktiveras skulle antalet licensierade platser överskridas. Be en Hub-administratör att uppgradera licensen.",
   "vaultDetails.error.unsupportedVaultFormat": "Den här versionen av Cryptomator Hub stöder inte formatet för det här valvet. Valvet kan ha skapats med en förhandsversion av valvformatet och kan inte hanteras här.",
   "vaultDetails.recoverVault.title": "Du har återställt ditt konto!",
   "vaultDetails.recoverVault.description": "För att återfå åtkomsten till valvet måste du återställa åtkomsten med återställningsnyckeln, eller så måste en annan ägare uppdatera åtkomstbehörigheterna.",
