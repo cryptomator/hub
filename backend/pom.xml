@@ -15,9 +15,9 @@
 		<jspecify.version>1.0.1</jspecify.version>
 		<compiler-plugin.version>3.16.0</compiler-plugin.version>
 		<dependency-plugin.version>3.11.0</dependency-plugin.version>
-		<surefire-plugin.version>3.6.1</surefire-plugin.version>
-		<failsafe-plugin.version>3.6.1</failsafe-plugin.version>
-		<junit-tree-reporter.version>2.2.0</junit-tree-reporter.version>
+		<surefire-plugin.version>3.7.0</surefire-plugin.version>
+		<failsafe-plugin.version>3.7.0</failsafe-plugin.version>
+		<junit-tree-reporter.version>2.2.1</junit-tree-reporter.version>
 	</properties>
 
 	<dependencyManagement>
