@@ -116,7 +116,7 @@
   "admin.emergencyAccess.noRedundancy.description": "Vi rekommenderar starkt att du utser fler nyckelinnehavare än det antal nycklar som krävs.",
   "admin.emergencyAccess.enabled.label": "Aktiverad",
   "admin.emergencyAccess.enabled.help": "Aktivera nödåtkomst",
-  "admin.emergencyAccess.requiredKeys.label": "Antal nycklar som krävs",
+  "admin.emergencyAccess.requiredKeys.label": "Antal nyckeldelar som krävs",
   "admin.emergencyAccess.requiredKeys.ariaLabel": "Nyckeldelar som krävs",
   "admin.emergencyAccess.requiredKeys.help": "Hur många nycklar som krävs för att återställa åtkomsten till ett valv.",
   "admin.emergencyAccess.keyholders.label": "Nyckelinnehavare",
