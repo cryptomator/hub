@@ -11,13 +11,13 @@ describe('Swedish locale', () => {
   });
 
   it('registers Swedish messages and formatting', () => {
-    expect(messages[Locale.SV_SE]['locale.sv-SE']).toBeDefined();
+    expect(messages[Locale.SV_SE]['common.add']).toBe('Lägg till');
     expect(datetimeFormats?.[Locale.SV_SE]).toBeDefined();
     expect(numberFormats?.[Locale.SV_SE]).toBeDefined();
     const previous = i18n.global.locale.value;
     try {
       i18n.global.locale.value = Locale.SV_SE;
-      expect(i18n.global.t('locale.sv-SE')).toBe('Svenska');
+      expect(i18n.global.t('common.add')).toBe('Lägg till');
     } finally {
       i18n.global.locale.value = previous;
     }
